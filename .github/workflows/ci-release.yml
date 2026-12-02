@@ -8,6 +8,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      stage_npm:
+        description: 'Stage this release tag on npm using Trusted Publishing'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,6 +59,31 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  npm-package:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: ai-renamer-*
+          path: dist
+          merge-multiple: true
+      - name: Pack and smoke-test the npm CLI
+        run: bash ci/pack-npm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: dist/npm/*.tgz
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -63,6 +93,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v5
         with:
+          pattern: ai-renamer-*
           path: dist
           merge-multiple: true
       - name: Publish release
@@ -78,3 +109,31 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --generate-notes ai-renamer-*.tar.gz SHA256SUMS
           fi
+
+  stage-npm:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.stage_npm
+    needs: npm-package
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: npm-package
+          path: dist
+      - name: Stage package on npm
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          npm install --global npm@11.19.1
+          tag=latest
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            tag=next
+          fi
+          npm stage publish dist/*.tgz --access public --tag "$tag"
