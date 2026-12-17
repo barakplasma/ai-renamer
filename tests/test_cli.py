@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -449,3 +450,27 @@ class Renamer(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("100% || 1/1 Files", output)
         self.assertTrue((sub / "nested.txt").exists())
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and a C compiler")
+class RenamerWithoutRenameNoreplace(Renamer):
+    """Rerun every CLI test as if the filesystem rejected RENAME_NOREPLACE, like 9p does."""
+
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        source = Path(temp.name) / "einval.c"
+        source.write_text(
+            "#include <errno.h>\n"
+            "int renameat2(int a, const char *b, int c, const char *d, unsigned e) {\n"
+            "  errno = EINVAL;\n"
+            "  return -1;\n"
+            "}\n")
+        cls.shim = str(Path(temp.name) / "einval.so")
+        subprocess.run(["cc", "-shared", "-fPIC", source, "-o", cls.shim], check=True)
+
+    def setUp(self):
+        super().setUp()
+        self.env["LD_PRELOAD"] = self.shim
+

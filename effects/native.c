@@ -144,11 +144,35 @@ static int ar_mutations(const char *state) {
   }
   return fd;
 }
+#ifndef __APPLE__
+/* Some filesystems (e.g. 9p, used for ChromeOS shared folders) reject
+   RENAME_NOREPLACE. linkat() also fails if dst exists, and keeps the inode.
+   A crash between the two calls leaves the file under both names. */
+static int ar_link_move(int fd, const char *src, const char *dst) {
+  struct stat from, to;
+  if (linkat(fd, src, fd, dst, 0) != 0) return -1;
+  int error = 0;
+  if (fstatat(fd, src, &from, AT_SYMLINK_NOFOLLOW) != 0 ||
+      fstatat(fd, dst, &to, AT_SYMLINK_NOFOLLOW) != 0) error = errno;
+  /* If src was replaced after the link, unlinking it would delete the new file. */
+  else if (from.st_dev != to.st_dev || from.st_ino != to.st_ino) error = EBUSY;
+  else if (unlinkat(fd, src, 0) != 0) error = errno;
+  if (!error) return 0;
+  /* Undo the link only while src still names the file; otherwise dst may be its last name. */
+  if (fstatat(fd, src, &from, AT_SYMLINK_NOFOLLOW) == 0 &&
+      fstatat(fd, dst, &to, AT_SYMLINK_NOFOLLOW) == 0 &&
+      from.st_dev == to.st_dev && from.st_ino == to.st_ino) unlinkat(fd, dst, 0);
+  errno = error;
+  return -1;
+}
+#endif
 static int ar_exclusive(int fd, const char *src, const char *dst) {
 #ifdef __APPLE__
   return renameatx_np(fd, src, fd, dst, RENAME_EXCL);
 #else
-  return renameat2(fd, src, fd, dst, RENAME_NOREPLACE);
+  int result = renameat2(fd, src, fd, dst, RENAME_NOREPLACE);
+  if (result != 0 && (errno == EINVAL || errno == ENOSYS)) return ar_link_move(fd, src, dst);
+  return result;
 #endif
 }
 
