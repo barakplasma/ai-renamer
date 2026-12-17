@@ -195,6 +195,17 @@ A template asks the model only for its fields and puts the name together itself.
 
 Text between two fields belongs to the field after it, so a field without a value takes it along: `{date}_{company}_{amount}` without a company gives `2024-03-09_12.50`. Brackets and signs right around a field go with it, so `{title} ({original})` without an original name gives just the title. Text fields follow `--case`, the title keeps the `--chars` limit, and values without letters such as `18.58` stay whole. Characters a filename cannot have are removed from every value. When no field has a value, the file is left alone. A template that cannot work, like `{YYMMDD}`, stops the run before any file is read. Templates are not saved to `~/ai-renamer.json`. The laws in `LAWS.bend` pin down these rules.
 
+## Estimate cost and set a budget
+
+```sh
+ai-renamer ~/Photos -p openai -m qwen4-35b-a3b --price alibaba/qwen4-35b-a3b --budget 1.50
+ai-renamer ~/Scans -p openai --price-in 0.15 --price-out 0.60 --budget 0.50 --max-output 512
+```
+
+With a price, the run prints an estimate before the first request and what it spent after the last. `--price` takes a model id from [models.dev](https://models.dev), as `provider/model` or the model name alone, and reads its price from `https://models.dev/api.json` (set `AI_RENAMER_PRICES_URL` to use another copy). `--price-in` and `--price-out` give the US dollars per million input and output tokens yourself and work offline.
+
+`--budget` is the most the run may spend. Each request sets aside its worst case before it is sent: one token per byte of text, 1,600 per image or video frame, the prompt, and `--max-output` tokens of answer (default 2048, sent to the model as its output limit). When a request comes back, the cost of the tokens the model reports replaces what it set aside. A file whose worst case no longer fits waits for running requests, and is skipped once none are left, keeping its name. A local model costs nothing, so `--budget` with a cloud provider needs a price. None of these options is saved to `~/ai-renamer.json`. The design and its laws are in [ADR 0001](docs/adr/0001-cost-estimates-and-budget.md).
+
 ## Checks and releases
 
 ```sh
