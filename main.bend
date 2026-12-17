@@ -13,6 +13,7 @@ import ./JsonData.bend as JsonData
 import ./Cost.bend as Cost
 import ./Plan.bend as Plan
 import ./Watch.bend as Watch
+import ./Retry.bend as Retry
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
@@ -138,13 +139,86 @@ def proposed(result: Host.Reply, path: String, shown: String, stamp: String, sty
     case Host.Error{message}:
       IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}, ""})
 
-def suggest_name(provider: String, base: String, key: String, model: String, frames: Nat, +style: String, +chars: Nat,
-  language: String, custom: String, +path: String, shown: String, stamp: String, kind: String, limit: String) -> IO(Report):
-  do IO<Report>:
+def reply_text(reply: Host.Reply) -> String:
+  match reply:
+    case Host.Output{text}:
+      text
+    case Host.Error{_}:
+      ""
+
+
+# One ask of the model, and where it leaves the file: renamed, failed, or
+# asked again because the name is taken by another file.
+type Turn is Data:
+  Asking{asked: Nat, taken: List<&2, String>, used: String}
+  Answered{report: Report}
+
+def turn_done(+report: Report, +used: String) -> IO(Turn):
+  IO.pure(Turn, Answered{with_usage(report, used)})
+
+def decided(next: Retry.Next, +name: String, asked: Nat, taken: List<&2, String>, +used: String, path: String,
+  +shown: String, stamp: String) -> IO(Turn):
+  match next:
+    case Retry.RenameNow{}:
+      do IO<Turn>:
+        result : Host.Reply <- Host.rename_file(path, name, shown, stamp)
+        return Answered{with_usage(renamed(result, shown), used)}
+    case Retry.AskAgain{}:
+      IO.pure(Turn, Asking{asked, List.append(&2, String, taken, [name]), used})
+
+def checked(empty: Bool, +name: String, +asked: Nat, most: Nat, taken: List<&2, String>, +used: String, +path: String,
+  +shown: String, stamp: String) -> IO(Turn):
+  match empty:
+    case True{}:
+      turn_done(Report{"🔴 Model returned no usable filename: " ++ shown, True{}, ""}, used)
+    case False{}:
+      do IO<Turn>:
+        reply : Host.Reply <- Host.name_check(path, name)
+        turn : Turn <- decided(Retry.next(Retry.read_check(reply_text(reply)), asked, most), name, asked, taken, used,
+          path, shown, stamp)
+        return turn
+
+def answered(answer: Host.Reply, asked: Nat, most: Nat, taken: List<&2, String>, +used: String, path: String,
+  +shown: String, stamp: String, +style: String, +chars: Nat) -> IO(Turn):
+  match answer:
+    case Host.Output{text}:
+      +name = Core.filename(Core.clean_model_text(text), style, chars)
+      checked(String.is_empty(name), name, asked, most, taken, used, path, shown, stamp)
+    case Host.Error{message}:
+      turn_done(Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}, ""}, used)
+
+def ask_once(+asked: Nat, most: Nat, +taken: List<&2, String>, +spent: String, provider: String, base: String, key: String,
+  model: String, frames: Nat, +style: String, +chars: Nat, language: String, custom: String, +path: String, shown: String,
+  stamp: String, kind: String, limit: String) -> IO(Turn):
+  do IO<Turn>:
     +result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
-      Nat.show(frames), path, Core.prompt(style, chars, language), custom, limit)
-    report : Report <- proposed(Model.answer(result), path, shown, stamp, style, chars)
-    return with_usage(report, Model.usage(result))
+      Nat.show(frames), path, Core.prompt(style, chars, language) ++ Retry.taken_line(taken), custom, limit)
+    turn : Turn <- answered(Model.answer(result), Nat.add(asked, 1n), most, taken,
+      Retry.add_usage(spent, Model.usage(result)), path, shown, stamp, style, chars)
+    return turn
+
+# Fuel is the most asks, so the loop always ends; the last ask renames.
+def ask_name(fuel: Nat, turn: Turn, +most: Nat, +provider: String, +base: String, +key: String, +model: String,
+  +frames: Nat, +style: String, +chars: Nat, +language: String, +custom: String, +path: String, +shown: String,
+  +stamp: String, +kind: String, +limit: String) -> IO(Report):
+  match fuel turn:
+    case _ Answered{report}:
+      IO.pure(Report, report)
+    case 0n Asking{_, _, used}:
+      IO.pure(Report, Report{"🔴 Model kept giving taken names: " ++ shown, True{}, used})
+    case 1n+left Asking{asked, taken, used}:
+      do IO<Report>:
+        next : Turn <- ask_once(asked, most, taken, used, provider, base, key, model, frames, style, chars,
+          language, custom, path, shown, stamp, kind, limit)
+        report : Report <- ask_name(left, next, most, provider, base, key, model, frames, style, chars, language,
+          custom, path, shown, stamp, kind, limit)
+        return report
+
+def suggest_name(provider: String, base: String, key: String, model: String, frames: Nat, +style: String, +chars: Nat,
+  language: String, custom: String, +path: String, shown: String, stamp: String, kind: String, +limit: String) -> IO(Report):
+  +most = Retry.asks(Bool.not(String.is_empty(limit)))
+  ask_name(most, Asking{0n, [], ""}, most, provider, base, key, model, frames, style, chars, language, custom, path,
+    shown, stamp, kind, limit)
 
 # --template: the model fills in fields, the file and the clock the rest.
 def json_text(+value: Value.Json) -> String:
@@ -163,13 +237,6 @@ def model_values(parsed: Maybe<&2, Value.Json>, +keys: List<&2, String>, answer:
       json_fields(json, keys)
     case None{}:
       Template.answer_values(answer, keys)
-
-def reply_text(reply: Host.Reply) -> String:
-  match reply:
-    case Host.Output{text}:
-      text
-    case Host.Error{_}:
-      ""
 
 def fourth(parts: List<&2, String>) -> String:
   match parts:

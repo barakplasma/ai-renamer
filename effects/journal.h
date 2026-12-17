@@ -142,6 +142,30 @@ static int ar_open_parent(const char *path, struct stat *st) {
   if (fd >= 0 && fstat(fd, st) != 0) { int e = errno; close(fd); errno = e; return -1; }
   return fd;
 }
+/* The name a stem gives a file with extension ext and number i (0: none), or
+   why there is none. */
+static const char *ar_candidate(const char *stem, const char *ext, unsigned i, char candidate[256]) {
+  char suffix[16] = "";
+  size_t ext_len = strlen(ext);
+  if (i) snprintf(suffix, sizeof suffix, "%u", i);
+  size_t suffix_len = strlen(suffix);
+  if (ext_len + suffix_len >= 255) return "filename extension is too long";
+  size_t stem_len = strlen(stem), limit = 255 - ext_len - suffix_len;
+  if (stem_len > limit) {
+    stem_len = limit;
+    while (stem_len && ((unsigned char)stem[stem_len] & 0xc0) == 0x80) --stem_len;
+  }
+  while (stem_len && (stem[stem_len-1] == '.' || stem[stem_len-1] == ' ')) --stem_len;
+  if (!stem_len) return "filename has no usable stem";
+  memcpy(candidate, stem, stem_len);
+  memcpy(candidate+stem_len, suffix, suffix_len);
+  for (size_t j = 0; j < ext_len; ++j) {
+    char c = ext[j];
+    candidate[stem_len+suffix_len+j] = c >= 'A' && c <= 'Z' ? c+32 : c;
+  }
+  candidate[stem_len+suffix_len+ext_len] = 0;
+  return ar_component(candidate) ? NULL : "unsafe destination filename";
+}
 static void ar_rename(void *task) {
   ARWork *w = task;
   const char *path = w->arg[0], *stem = w->arg[1], *shown = w->arg[2], *expected = w->arg[3];
@@ -161,25 +185,9 @@ static void ar_rename(void *task) {
   if (ar_journal < 0 || ar_journal_broken) { ar_message(w, "no writable recovery journal"); goto unlock; }
   if (!ar_planning && (lock = ar_mutations(ar_run_dir)) < 0) { ar_error(w, "lock changes", errno); goto unlock; }
   for (unsigned i = 0; i < 100000; ++i) {
-    char suffix[16] = "", candidate[256];
-    if (i) snprintf(suffix, sizeof suffix, "%u", i);
-    size_t suffix_len = strlen(suffix);
-    if (ext_len + suffix_len >= 255) { ar_message(w, "filename extension is too long"); break; }
-    size_t stem_len = strlen(stem), limit = 255 - ext_len - suffix_len;
-    if (stem_len > limit) {
-      stem_len = limit;
-      while (stem_len && ((unsigned char)stem[stem_len] & 0xc0) == 0x80) --stem_len;
-    }
-    while (stem_len && (stem[stem_len-1] == '.' || stem[stem_len-1] == ' ')) --stem_len;
-    if (!stem_len) { ar_message(w, "filename has no usable stem"); break; }
-    memcpy(candidate, stem, stem_len);
-    memcpy(candidate+stem_len, suffix, suffix_len);
-    for (size_t j = 0; j < ext_len; ++j) {
-      char c = ext[j];
-      candidate[stem_len+suffix_len+j] = c >= 'A' && c <= 'Z' ? c+32 : c;
-    }
-    candidate[stem_len+suffix_len+ext_len] = 0;
-    if (!ar_component(candidate)) { ar_message(w, "unsafe destination filename"); break; }
+    char candidate[256];
+    const char *bad = ar_candidate(stem, ext, i, candidate);
+    if (bad) { ar_message(w, bad); break; }
     if (!strcmp(from, candidate)) { ar_text(&w->out, shown); break; }
     if (fstatat(dir, candidate, &dest, AT_SYMLINK_NOFOLLOW) == 0) continue;
     if (errno != ENOENT) { ar_error(w, "check destination", errno); break; }
@@ -468,4 +476,31 @@ done:
   if (fd >= 0) close(fd);
   for (size_t i = 0; i < count; ++i) ar_free_move(&moves[i]);
   free(moves); free(state); free(raw.data); free(lines.data);
+}
+
+/* Whether the name a stem gives a file is "taken" by another file (or by
+   another file's plan in a dry run), is the file's own ("same"), or is
+   "free". Anything the rename itself would refuse answers "free", so the
+   rename reports it. The rename checks again, so a race only adds a number. */
+static void ar_name_check(void *task) {
+  ARWork *w = task;
+  const char *path = w->arg[0], *stem = w->arg[1];
+  const char *answer = "free";
+  char *parent = ar_parent(path);
+  const char *from = ar_name(path);
+  struct stat st, dest;
+  char candidate[256];
+  int dir = ar_component(stem) ? ar_open_parent(parent, &st) : -1;
+  if (dir >= 0 && !ar_candidate(stem, ar_ext(from), 0, candidate)) {
+    if (!strcmp(from, candidate)) answer = "same";
+    else if (fstatat(dir, candidate, &dest, AT_SYMLINK_NOFOLLOW) == 0) answer = "taken";
+    else {
+      pthread_mutex_lock(&ar_run_mutex);
+      if (ar_planning && ar_is_planned(parent, candidate)) answer = "taken";
+      pthread_mutex_unlock(&ar_run_mutex);
+    }
+  }
+  if (dir >= 0) close(dir);
+  free(parent);
+  ar_text(&w->out, answer);
 }

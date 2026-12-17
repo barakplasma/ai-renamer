@@ -64,15 +64,20 @@ def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision", usage=Non
                 peak = max(peak, active)
             try:
                 time.sleep(delay)
-                if answer is None:
+                if isinstance(answer, list):
+                    with lock:
+                        reply = answer[min(len(requests), len(answer)) - 1]
+                else:
+                    reply = answer
+                if reply is None:
                     self.send({"error": {"message": "Model unavailable"}}, 503)
                 elif self.path == "/api/generate":
                     extra = {"prompt_eval_count": usage[0], "eval_count": usage[1]} if usage else {}
-                    self.send({"response": answer, **extra})
+                    self.send({"response": reply, **extra})
                 else:
                     extra = ({"usage": {"prompt_tokens": usage[0], "completion_tokens": usage[1]}}
                              if usage else {})
-                    self.send({"choices": [{"message": {"content": answer}}], **extra})
+                    self.send({"choices": [{"message": {"content": reply}}], **extra})
             finally:
                 with lock:
                     active -= 1
@@ -199,10 +204,12 @@ class Renamer(unittest.TestCase):
             self.assertEqual((self.files / "quarterly_report.txt").read_text(), "existing content")
             self.assertEqual((self.files / "quarterly_report1.txt").read_text(), "root text")
             self.assertEqual((sub / "quarterly_report.txt").read_text(), "nested text")
-            self.assertEqual(len(requests), 3)
+            # The taken name is asked about twice more before a number is added.
+            self.assertEqual(len(requests), 5)
             (self.files / "new.txt").write_text("new")
             self.run_cli(self.files / "new.txt")
             self.assertEqual((self.files / "quarterly_report2.txt").read_text(), "new")
+            self.assertEqual(len(requests), 8)
 
     def test_concurrent_requests_and_unique_names(self):
         for index in range(64):
@@ -210,7 +217,9 @@ class Renamer(unittest.TestCase):
         with model("Parallel Result", delay=0.25) as (url, calls, _, peak):
             output = self.run_cli(self.files, "-u", url, "-m", "mock", "--jobs=32")
         self.assertGreaterEqual(peak(), 12)
-        self.assertEqual(len(calls), 64)
+        # Every file but the first to finish finds the name taken and asks
+        # again, up to three asks in all.
+        self.assertTrue(64 <= len(calls) <= 192, len(calls))
         self.assertIn("100% || 64/64 Files", output)
         self.assertEqual(len(list(self.files.glob("parallel-result*.txt"))), 64)
         self.assertEqual({f.read_text() for f in self.files.iterdir()}, {str(i) for i in range(64)})
@@ -662,12 +671,55 @@ class Renamer(unittest.TestCase):
                 self.assertIn(message, output)
         self.assertEqual(calls, [])
         self.assertTrue((self.files / "a.txt").exists())
+    def test_a_taken_name_is_asked_about_again(self):
+        (self.files / "quarterly-report.txt").write_text("existing")
+        (self.files / "notes.txt").write_text("notes")
+        with model(["Quarterly Report", "Annual Summary"]) as (url, calls, _, _):
+            output = self.run_cli(self.files / "notes.txt", "-u", url, "-m", "mock")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("different name", calls[0][2]["prompt"])
+        self.assertIn('I want a different name than: "quarterly-report"', calls[1][2]["prompt"])
+        self.assertIn("Renamed: notes.txt to annual-summary.txt", output)
+        self.assertEqual((self.files / "annual-summary.txt").read_text(), "notes")
+        self.assertEqual((self.files / "quarterly-report.txt").read_text(), "existing")
+
+    def test_a_number_is_added_after_three_asks_and_a_file_keeps_its_own_name(self):
+        (self.files / "quarterly-report.txt").write_text("existing")
+        (self.files / "notes.txt").write_text("notes")
+        with model() as (url, calls, _, _):
+            self.run_cli(self.files / "notes.txt", "-u", url, "-m", "mock")
+            self.assertEqual(len(calls), 3)
+            self.assertIn('than: "quarterly-report"', calls[2][2]["prompt"])
+            self.assertEqual((self.files / "quarterly-report1.txt").read_text(), "notes")
+            output = self.run_cli(self.files / "quarterly-report.txt", "-u", url, "-m", "mock")
+            self.assertEqual(len(calls), 4)
+        self.assertEqual((self.files / "quarterly-report.txt").read_text(), "existing")
+        self.assertNotIn("Rename error", output)
+
+    def test_a_budget_allows_one_ask_per_file(self):
+        (self.files / "quarterly-report.txt").write_text("existing")
+        (self.files / "notes.txt").write_text("notes")
+        with model(usage=(1000, 10)) as (url, calls, _, _):
+            self.run_cli(self.files / "notes.txt", "-u", url, "-m", "mock",
+                         "--price-in", "1", "--price-out", "1", "--budget", "1")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((self.files / "quarterly-report1.txt").read_text(), "notes")
+
+    def test_spent_counts_every_ask(self):
+        (self.files / "quarterly-report.txt").write_text("existing")
+        (self.files / "notes.txt").write_text("notes")
+        with model(["Quarterly Report", "Annual Summary"], usage=(1000000, 0)) as (url, calls, _, _):
+            output = self.run_cli(self.files / "notes.txt", "-u", url, "-m", "mock",
+                                  "--price-in", "1", "--price-out", "1")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Spent: about $2.0000", output)
+
     def test_dry_run_renames_nothing_and_apply_uses_its_names(self):
         (self.files / "a.txt").write_text("a")
         (self.files / "b.txt").write_text("b")
         with model() as (url, calls, _, _):
-            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--dry-run")
-        self.assertEqual(len(calls), 2)
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--dry-run", "--jobs", "1")
+        self.assertEqual(len(calls), 4)
         self.assertIn("Dry run: nothing will be renamed.", output)
         self.assertEqual(output.count("⚪ Would rename: "), 2, output)
         self.assertNotIn("🟢", output)

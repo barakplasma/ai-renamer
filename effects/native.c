@@ -244,6 +244,11 @@ static Term ar_io_regex(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 3,
 static void __attribute__((constructor)) ar_use_regex(void) { io_eff(CID(regex_native), ar_io_regex); }
 #endif
 
+#ifdef CID(name_check_native)
+static Term ar_io_name_check(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_name_check); }
+static void __attribute__((constructor)) ar_use_name_check(void) { io_eff(CID(name_check_native), ar_io_name_check); }
+#endif
+
 #ifdef CID(watch_wait_native)
 static Term ar_io_watch_wait(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_watch_wait); }
 static void __attribute__((constructor)) ar_use_watch_wait(void) { io_eff(CID(watch_wait_native), ar_io_watch_wait); }

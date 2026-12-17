@@ -125,6 +125,16 @@ def regex(body: String, flags: String, shown: String) -> IO(Reply):
     result : Result<&1, &1, U32 & String, String> <- regex_native(body, flags, shown)
     return decode(result)
 
+def name_check_native(path: String, stem: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# Whether the name a stem would give the file is "taken", "same" or "free".
+def name_check(path: String, stem: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- name_check_native(path, stem)
+    return decode(result)
+
 def watch_wait_native(ms: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effects/native.c"
   import "./effects/unsupported.js"

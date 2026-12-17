@@ -35,6 +35,9 @@ io_eff(CID(docling_native), () => io_fail(38));
 #ifdef CID(regex_native)
 io_eff(CID(regex_native), () => io_fail(38));
 #endif
+#ifdef CID(name_check_native)
+io_eff(CID(name_check_native), () => io_fail(38));
+#endif
 #ifdef CID(watch_wait_native)
 io_eff(CID(watch_wait_native), () => io_fail(38));
 #endif
