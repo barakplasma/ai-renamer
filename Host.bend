@@ -93,6 +93,16 @@ def http(url: String, key: String, body: String) -> IO(Reply):
     result : Result<&1, &1, U32 & String, String> <- http_native(url, key, body)
     return decode(result)
 
+def batch_native(op: String, url: String, key: String, extra: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# --batch: collect requests, send them, read the answers, then replay them. See effects/batch.h.
+def batch(op: String, url: String, key: String, extra: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- batch_native(op, url, key, extra)
+    return decode(result)
+
 def photo_fields(reply: Reply) -> List<&2, String>:
   match reply:
     case Output{text}:

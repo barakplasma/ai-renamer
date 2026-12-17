@@ -208,6 +208,80 @@ PRICES = {
 }
 
 
+@contextmanager
+def batch_server():
+    """A provider with a batch API: files go up, a batch is made, answers come back as JSONL or inline."""
+    seen = {"uploads": [], "batches": [], "live": [], "keys": []}
+    lock = threading.Lock()
+
+    def answer(custom_id):
+        return {"choices": [{"message": {"content": f"Batch {custom_id}"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, body, status=200, raw=None):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(raw if raw is not None else json.dumps(body).encode())
+
+        def do_GET(self):
+            with lock:
+                lines = [line for upload in seen["uploads"] for line in upload]
+                inline = [r for batch in seen["batches"] for r in batch.get("requests", [])]
+            if self.path.endswith("/batches/batch_1"):
+                self.send({"id": "batch_1", "status": "completed", "output_file_id": "file-out", "error_file_id": None,
+                           "request_counts": {"total": len(lines), "completed": len(lines), "failed": 0}})
+            elif self.path.endswith("/files/file-out/content"):
+                out = "".join(json.dumps({"custom_id": line["custom_id"],
+                                          "response": {"status_code": 200, "body": answer(line["custom_id"])}}) + "\n"
+                              for line in lines)
+                self.send(None, raw=out.encode())
+            elif self.path == "/api/v1/batches/or-1":
+                results = [{"id": f"res-{i}", "custom_id": r["custom_id"],
+                            "response": {"status_code": 200, "body": answer(r["custom_id"])}, "error": None}
+                           for i, r in enumerate(inline)]
+                self.send({"id": "or-1", "status": "completed", "results": list(reversed(results))})
+            else:
+                self.send({}, 404)
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            with lock:
+                seen["keys"].append(self.headers.get("Authorization"))
+            if self.path.endswith("/files"):
+                lines = [json.loads(line) for line in raw.split(b"\n") if line.startswith(b'{"custom_id"')]
+                with lock:
+                    seen["uploads"].append(lines)
+                self.send({"id": "file-in", "object": "file", "purpose": "batch"})
+            elif self.path.endswith("/batches"):
+                body = json.loads(raw)
+                with lock:
+                    seen["batches"].append(body)
+                if "requests" in body:
+                    self.send({"id": "or-1", "status": "validating"}, 202)
+                else:
+                    self.send({"id": "batch_1", "status": "validating"})
+            elif self.path.endswith("/chat/completions"):
+                with lock:
+                    seen["live"].append(json.loads(raw))
+                self.send({"choices": [{"message": {"content": "Live Name"}}]})
+            else:
+                self.send({}, 404)
+
+    with ModelServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", seen
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 class Renamer(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -1041,6 +1115,64 @@ class Renamer(unittest.TestCase):
             self.assertIn("install ImageMagick", output)
             self.assertEqual(len(calls), 1)
         self.assertTrue((self.files / "b.avif").exists())
+
+    def test_batch_sends_a_file_to_doubleword_and_renames_with_the_answers(self):
+        (self.files / "a.txt").write_text("first")
+        (self.files / "b.txt").write_text("second")
+        with batch_server() as (url, seen):
+            output = self.run_cli(self.files, "--provider", "doubleword", "-u", url + "/v1", "--api-key", "dw-key",
+                                  "-m", "qwen", "--batch")
+        self.assertIn("Collected 2 requests.", output)
+        self.assertIn("Batch batch_1 sent.", output)
+        self.assertIn("Read 2 answers from the batch.", output)
+        self.assertEqual(sorted(p.name for p in self.files.iterdir()), ["batch-r0.txt", "batch-r1.txt"])
+        self.assertEqual(sorted(p.read_text() for p in self.files.iterdir()), ["first", "second"])
+        self.assertEqual(seen["live"], [])
+        [lines] = seen["uploads"]
+        self.assertEqual([(line["method"], line["url"], line["body"]["model"]) for line in lines],
+                         [("POST", "/v1/chat/completions", "qwen")] * 2)
+        self.assertEqual(seen["batches"], [{"input_file_id": "file-in", "endpoint": "/v1/chat/completions",
+                                            "completion_window": "24h"}])
+        self.assertEqual(set(seen["keys"]), {"Bearer dw-key"})
+
+    def test_batch_asks_again_on_its_own_for_a_taken_name(self):
+        (self.files / "a.txt").write_text("first")
+        (self.files / "batch-r0.txt").write_text("already here")
+        with batch_server() as (url, seen):
+            output = self.run_cli(self.files, "--provider", "openai", "-u", url, "--api-key", "k", "-m", "gpt",
+                                  "--batch", "--batch-window", "1h", "--pattern", "a.txt")
+        self.assertIn("1 requests were not in the batch and were sent on their own.", output)
+        self.assertEqual(seen["batches"][0]["completion_window"], "1h")
+        self.assertEqual(len(seen["live"]), 1)
+        self.assertEqual((self.files / "live-name.txt").read_text(), "first")
+        self.assertEqual((self.files / "batch-r0.txt").read_text(), "already here")
+
+    def test_batch_sends_openrouter_its_requests_inline_and_dry_runs(self):
+        (self.files / "a.txt").write_text("first")
+        (self.files / "b.txt").write_text("second")
+        with batch_server() as (url, seen):
+            output = self.run_cli(self.files, "--provider", "openrouter", "-u", url + "/api", "--api-key", "or-key",
+                                  "-m", "google/gemini-3-flash", "--batch", "--dry-run")
+        self.assertIn("Read 2 answers from the batch.", output)
+        self.assertIn("Dry run", output)
+        self.assertEqual(sorted(p.name for p in self.files.iterdir()), ["a.txt", "b.txt"])
+        self.assertIn("batch-r0.txt", output)
+        self.assertEqual(seen["uploads"], [])
+        self.assertEqual(seen["live"], [])
+        [batch] = seen["batches"]
+        self.assertEqual((batch["model"], batch["endpoint"]), ("google/gemini-3-flash", "/v1/chat/completions"))
+        self.assertEqual(sorted(r["custom_id"] for r in batch["requests"]), ["r0", "r1"])
+        self.assertTrue(all(r["body"]["model"] == "google/gemini-3-flash" for r in batch["requests"]))
+
+    def test_batch_needs_a_provider_with_a_batch_api(self):
+        (self.files / "a.txt").write_text("first")
+        output = self.run_cli(self.files, "-m", "llava", "--batch", ok=False)
+        self.assertIn("--batch works with the openai, doubleword and openrouter providers", output)
+        output = self.run_cli(self.files, "--batch", "--watch", ok=False)
+        self.assertIn("--watch and --batch cannot be used together.", output)
+        output = self.run_cli(self.files, "--batch", "--budget", "1", ok=False)
+        self.assertIn("--budget cannot be used with --batch", output)
+        self.assertEqual([p.name for p in self.files.iterdir()], ["a.txt"])
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and a C compiler")
 class RenamerWithoutRenameNoreplace(Renamer):

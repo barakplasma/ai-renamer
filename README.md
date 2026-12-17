@@ -253,6 +253,25 @@ With a price, the run prints an estimate before the first request and what it sp
 
 `--budget` is the most the run may spend. Each request sets aside its worst case before it is sent: one token per byte of text, 1,600 per image or video frame, the prompt, and `--max-output` tokens of answer (default 2048, sent to the model as its output limit). When a request comes back, the cost of the tokens the model reports replaces what it set aside. A file whose worst case no longer fits waits for running requests, and is skipped once none are left, keeping its name. A local model costs nothing, so `--budget` with a cloud provider needs a price. None of these options is saved to `~/ai-renamer.json`. The design and its laws are in [ADR 0001](docs/adr/0001-cost-estimates-and-budget.md).
 
+## Send a batch
+
+```sh
+ai-renamer ~/Photos --provider doubleword --batch
+ai-renamer ~/Scans --provider openai --batch --dry-run
+ai-renamer ~/Downloads --provider openrouter -m google/gemini-3-flash --batch
+```
+
+`--batch` asks for every name in one go through the provider's batch API, which providers price lower than asking file by file (OpenAI takes half off) but can take up to a day. ai-renamer first prepares each file's request without renaming anything, sends them all, checks on the batch every few seconds and then once a minute, and renames the files once the answers are back. If you stop it while it waits, the batch still runs at the provider and is paid for.
+
+| `--provider` | How the batch is sent | `--batch-window` |
+| --- | --- | --- |
+| `doubleword` | a JSONL file to `/v1/files`, then `/v1/batches` | `24h` (default) or `1h` |
+| `openai` | a JSONL file to `/v1/files`, then `/v1/batches` | `24h` |
+| `openrouter` | the requests inline to `/v1/batches` | not used |
+| `local` | as OpenAI, for servers that copy its batch API | as the server allows |
+
+Ollama, LM Studio and Google have no batch API here. `--batch` works with `--dry-run`, `--template`, `--subfolders` and `--pattern`, but not with `--watch` or `--budget`. A file whose answer is a name that is already taken is asked about again on its own, at the usual price, and the run says how many requests went that way.
+
 ## Watch a folder
 
 `--watch` keeps running and renames files as they come into a folder, like a

@@ -26,6 +26,9 @@ io_eff(CID(runs_native), () => io_fail(38));
 #ifdef CID(http_native)
 io_eff(CID(http_native), () => io_fail(38));
 #endif
+#ifdef CID(batch_native)
+io_eff(CID(batch_native), () => io_fail(38));
+#endif
 #ifdef CID(photo_info_native)
 io_eff(CID(photo_info_native), () => io_fail(38));
 #endif

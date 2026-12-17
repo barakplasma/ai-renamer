@@ -34,9 +34,11 @@ static void ar_http_perform(ARWork *w, CURL *curl, ARBuffer *response) {
     if (response->len) ar_append(&w->out, response->data, response->len);
   }
 }
+static bool ar_batch_http(ARWork *w, const char *url, const char *body);
 static void ar_http(void *task) {
   ARWork *w = task;
   const char *url = w->arg[0], *key = w->arg[1], *body = w->arg[2];
+  if (ar_batch_http(w, url, body)) return;
   if ((strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) || strpbrk(key, "\r\n")) {
     ar_message(w, "invalid HTTP endpoint or API key"); return;
   }

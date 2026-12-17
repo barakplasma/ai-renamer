@@ -17,6 +17,7 @@ import ./Retry.bend as Retry
 import ./Folder.bend as Folder
 import ./Photo.bend as Photo
 import ./Providers.bend as Providers
+import ./Batch.bend as Batch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
@@ -709,10 +710,10 @@ def announce_journal(result: Host.Reply, dry: Bool) -> IO(Unit):
     case Host.Output{+id}:
       announce_id(dry, id)
 
-def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Unit):
+def run_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Dispatch):
   match scan:
     case Scan{+files, dirs, +warnings}:
-      do IO<Unit>:
+      do IO<Dispatch>:
         journal : Host.Reply <- Host.begin_run(Core.choose_match(settings_dry(settings), "plan", ""))
         announce_journal(journal, settings_dry(settings))
         log_all(dirs, "Processing directory: ")
@@ -720,7 +721,227 @@ def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(
         show_estimate(meter_shown(meter), files, meter)
         last : Dispatch <- run_batch(files, Cost.Ledger{0, 0}, Bool.not(List.is_empty(&2, String, warnings)), 0n, False{},
           settings, meter, jobs)
+        return last
+
+def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Unit):
+  do IO<Unit>:
+    last : Dispatch <- run_scan(scan, settings, meter, jobs)
+    wrap_up(last, meter)
+
+# --batch: every file is first processed with the model's answers held back,
+# which collects the requests. They go to the provider's batch API in one go;
+# once the answers are back, the files are processed again and each request is
+# answered from the batch. A request the batch never saw, like a second ask for
+# a name that was taken, is sent on its own.
+def collect(files: List<&2, Target>, +settings: Settings) -> IO(Unit):
+  match files:
+    case Nil{}:
+      IO.pure(Unit, Unit{})
+    case Con{target, rest}:
+      do IO<Unit>:
+        report : Report <- process_target(target, settings)
+        collect(rest, settings)
+
+def batch_text(reply: Host.Reply, +what: String) -> IO(String):
+  match reply:
+    case Host.Error{message}:
+      IO.die(String, 1, what ++ " failed: " ++ message)
+    case Host.Output{text}:
+      IO.pure(String, text)
+
+def json_ok(ok: Bool, parsed: Maybe<&2, Value.Json>, +status: String, +body: String, +what: String) -> IO(Value.Json):
+  match ok parsed:
+    case True{} Some{json}:
+      IO.pure(Value.Json, json)
+    case _ _:
+      IO.die(Value.Json, 1, what ++ " failed with HTTP " ++ status ++ ": " ++ String.take(body, 400n))
+
+def http_json(parts: List<&2, String>, +what: String) -> IO(Value.Json):
+  match parts:
+    case Con{+status, tail}:
+      +body = String.join(tail, "\0")
+      json_ok(String.starts_with(status, "2"), Json.parse(body), status, body, what)
+    case Nil{}:
+      IO.die(Value.Json, 1, what ++ " failed: no HTTP response.")
+
+def field(+json: Value.Json, key: String) -> String:
+  JsonData.string(Json.get(json, key))
+
+def count_field(+json: Value.Json, key: String) -> String:
+  Core.or_default(JsonData.number(Json.get(Json.get(json, "request_counts"), key)), "0")
+
+type Polled is Data:
+  BatchPending{status: String}
+  BatchReady{answer: String}
+
+def batch_ended(+id: String, +status: String) -> IO(Polled):
+  IO.die(Polled, 1, "Batch " ++ id ++ " ended as " ++ status ++ ". Nothing was renamed.")
+
+# Files: the answer is the output file's ID and the error file's ID.
+def files_state(state: Batch.State, +id: String, +status: String, +json: Value.Json) -> IO(Polled):
+  match state:
+    case Batch.Finished{}:
+      IO.pure(Polled, BatchReady{field(json, "output_file_id") ++ "\0" ++ field(json, "error_file_id")})
+    case Batch.Stopped{}:
+      batch_ended(id, status)
+    case Batch.Waiting{}:
+      IO.pure(Polled, BatchPending{status ++ " (" ++ count_field(json, "completed") ++ " of " ++ count_field(json, "total") ++ " done)"})
+
+# OpenRouter: the answers come with the batch once it is completed.
+def inline_state(state: Batch.State, +id: String, +status: String, +read: String) -> IO(Polled):
+  match state:
+    case Batch.Finished{}:
+      IO.pure(Polled, BatchReady{read})
+    case Batch.Stopped{}:
+      batch_ended(id, status)
+    case Batch.Waiting{}:
+      IO.pure(Polled, BatchPending{status})
+
+def inline_reply(ok: Bool, +code: String, +status: String, +read: String, rest: List<&2, String>, +id: String) -> IO(Polled):
+  match ok:
+    case True{}:
+      inline_state(Batch.state(status), id, status, read)
+    case False{}:
+      IO.die(Polled, 1, "Checking batch " ++ id ++ " failed with HTTP " ++ code ++ ": " ++ String.join(rest, ""))
+
+def inline_parts(parts: List<&2, String>, +id: String) -> IO(Polled):
+  match parts:
+    case Con{+code, Con{+status, Con{+read, rest}}}:
+      inline_reply(String.starts_with(code, "2"), code, status, read, rest, id)
+    case _:
+      IO.die(Polled, 1, "Checking batch " ++ id ++ " failed: no HTTP response.")
+
+def check_batch(inline: Bool, +base: String, +key: String, +id: String) -> IO(Polled):
+  match inline:
+    case True{}:
+      do IO<Polled>:
+        reply : Host.Reply <- Host.batch("fetch", Model.endpoint(base, "/v1/batches/" ++ id), key, "results")
+        text : String <- batch_text(reply, "Checking batch " ++ id)
+        polled : Polled <- inline_parts(Host.unpack(text), id)
+        return polled
+    case False{}:
+      do IO<Polled>:
+        reply : Host.Reply <- Host.http(Model.endpoint(base, "/v1/batches/" ++ id), key, "")
+        text : String <- batch_text(reply, "Checking batch " ++ id)
+        +json : Value.Json <- http_json(Host.unpack(text), "Checking batch " ++ id)
+        +status : String = field(json, "status")
+        polled : Polled <- files_state(Batch.state(status), id, status, json)
+        return polled
+
+# Fuel covers more than a day of looks at the longest wait.
+def poll(fuel: Nat, polled: Polled, +before: String, +wait: U32, +inline: Bool, +base: String, +key: String, +id: String) -> IO(String):
+  match fuel polled:
+    case _ BatchReady{answer}:
+      IO.pure(String, answer)
+    case 0n BatchPending{_}:
+      IO.die(String, 1, "Stopped waiting for batch " ++ id ++ ". It may still finish at the provider.")
+    case 1n+left BatchPending{+status}:
+      do IO<String>:
+        log_nonempty("Batch status: " ++ status, String.eq(status, before))
+        IO.sleep(wait)
+        next : Polled <- check_batch(inline, base, key, id)
+        answer : String <- poll(left, next, status, Batch.next_wait(wait), inline, base, key, id)
+        return answer
+
+def batch_line(+id: String) -> IO(Unit):
+  IO.print("Batch " ++ id ++ " sent. Waiting for the answers; if you stop ai-renamer, the batch still runs and is paid for.")
+
+def read_reply(ok: Bool, +code: String, read: String, rest: List<&2, String>) -> IO(Unit):
+  match ok:
+    case True{}:
+      IO.print("Read " ++ read ++ " answers from the batch.")
+    case False{}:
+      IO.die(Unit, 1, "Reading the batch answers failed with HTTP " ++ code ++ ": " ++ String.join(rest, ""))
+
+def read_parts(parts: List<&2, String>) -> IO(Unit):
+  match parts:
+    case Con{+code, Con{_, Con{read, rest}}}:
+      read_reply(String.starts_with(code, "2"), code, read, rest)
+    case _:
+      IO.die(Unit, 1, "Reading the batch answers failed: no HTTP response.")
+
+def read_output(none: Bool, +base: String, +key: String, +file: String) -> IO(Unit):
+  match none:
+    case True{}:
+      IO.pure(Unit, Unit{})
+    case False{}:
+      do IO<Unit>:
+        reply : Host.Reply <- Host.batch("fetch", Model.endpoint(base, "/v1/files/" ++ file ++ "/content"), key, "jsonl")
+        text : String <- batch_text(reply, "Reading the batch answers")
+        read_parts(Host.unpack(text))
+
+def read_outputs(ids: List<&2, String>, +base: String, +key: String) -> IO(Unit):
+  match ids:
+    case Nil{}:
+      IO.pure(Unit, Unit{})
+    case Con{+file, rest}:
+      do IO<Unit>:
+        read_output(String.is_empty(file), base, key, file)
+        read_outputs(rest, base, key)
+
+def send_files(+base: String, +key: String, +window: String) -> IO(Unit):
+  do IO<Unit>:
+    uploaded : Host.Reply <- Host.batch("upload", Model.endpoint(base, "/v1/files"), key, "")
+    text : String <- batch_text(uploaded, "Uploading the batch file")
+    +file : Value.Json <- http_json(Host.unpack(text), "Uploading the batch file")
+    created : Host.Reply <- Host.http(Model.endpoint(base, "/v1/batches"), key, Batch.create_body(field(file, "id"), window))
+    made : String <- batch_text(created, "Creating the batch")
+    +json : Value.Json <- http_json(Host.unpack(made), "Creating the batch")
+    +id : String = field(json, "id")
+    batch_line(id)
+    outputs : String <- poll(4000n, BatchPending{field(json, "status")}, "", Batch.first_wait(), False{}, base, key, id)
+    read_outputs(String.split(outputs, '\0'), base, key)
+
+def send_inline(+base: String, +key: String, +model: String) -> IO(Unit):
+  do IO<Unit>:
+    sent : Host.Reply <- Host.batch("inline", Model.endpoint(base, "/v1/batches"), key, model)
+    text : String <- batch_text(sent, "Sending the batch")
+    +json : Value.Json <- http_json(Host.unpack(text), "Sending the batch")
+    +id : String = field(json, "id")
+    batch_line(id)
+    read : String <- poll(4000n, BatchPending{field(json, "status")}, "", Batch.first_wait(), True{}, base, key, id)
+    IO.print("Read " ++ read ++ " answers from the batch.")
+
+def send_style(inline: Bool, +base: String, +key: String, +model: String, +window: String) -> IO(Unit):
+  match inline:
+    case True{}:
+      send_inline(base, key, model)
+    case False{}:
+      send_files(base, key, window)
+
+def send_batch(empty: Bool, +settings: Settings, +window: String) -> IO(Unit):
+  match empty settings:
+    case True{} _:
+      IO.print("Nothing to send in a batch.")
+    case False{} Config{+provider, +base, +key, +model, _, _, _, _, _, _, _, _, _, _, _, _, _, _}:
+      send_style(String.eq(Batch.style(provider), "inline"), base, key, model, window)
+
+def misses_line(+count: String) -> IO(Unit):
+  log_nonempty(count ++ " requests were not in the batch and were sent on their own.", String.eq(count, "0") || String.is_empty(count))
+
+def batch_scan(+scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat, +window: String) -> IO(Unit):
+  match scan:
+    case Scan{+files, dirs, warnings}:
+      do IO<Unit>:
+        collecting : Host.Reply <- Host.batch("mode", "collect", "", "")
+        IO.print("Preparing " ++ Nat.show(List.length(&2, Target, files)) ++ " files for the batch...")
+        collect(files, settings)
+        counted : Host.Reply <- Host.batch("count", "", "", "")
+        +count : String = reply_text(counted)
+        IO.print("Collected " ++ count ++ " requests.")
+        send_batch(String.eq(count, "0"), settings, window)
+        replaying : Host.Reply <- Host.batch("mode", "replay", "", "")
+        last : Dispatch <- run_scan(Scan{files, dirs, warnings}, settings, meter, jobs)
+        misses : Host.Reply <- Host.batch("misses", "", "", "")
+        misses_line(reply_text(misses))
         wrap_up(last, meter)
+
+def scan_now(window: String, +scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Unit):
+  match window:
+    case SNil{}:
+      start_scan(scan, settings, meter, jobs)
+    case SCon{c, rest}:
+      batch_scan(scan, settings, meter, jobs, SCon{c, rest})
 
 def reply_hit(reply: Host.Reply) -> Bool:
   match reply:
@@ -771,14 +992,15 @@ def pick_scan(scan: Scan, +patterns: List<&2, String>) -> IO(Scan):
         kept : List<&2, Target> <- pick_files(files, patterns, Pattern.regexes(patterns), [])
         return Scan{kept, dirs, warnings}
 
-def on_scan(result: Host.Reply, +settings: Settings, +meter: Meter, patterns: List<&2, String>, jobs: Nat) -> IO(Unit):
+# window is "" without --batch.
+def on_scan(result: Host.Reply, +settings: Settings, +meter: Meter, patterns: List<&2, String>, jobs: Nat, window: String) -> IO(Unit):
   match result:
     case Host.Error{message}:
       IO.die(Unit, 1, message)
     case Host.Output{content}:
       do IO<Unit>:
         scan : Scan <- pick_scan(read_records(Host.unpack(content), [], [], []), patterns)
-        start_scan(scan, settings, meter, jobs)
+        scan_now(window, scan, settings, meter, jobs)
 
 def found_of(files: List<&2, Target>) -> List<&2, Watch.Found>:
   match files:
@@ -901,6 +1123,9 @@ def watch_start(result: Host.Reply, +every: String, +path: String, +recursive: S
 def watch_ms(+fields: List<&2, String>) -> String:
   Nat.show(Nat.mul(1000n, setting_number(Options.get(fields, "watch-every"), 2n, 3600n)))
 
+def batch_window(+fields: List<&2, String>) -> String:
+  Core.choose_match(String.eq(Options.get(fields, "batch"), "true"), Batch.window(Options.get(fields, "batch-window")), "")
+
 def scan_or_watch(watch: Bool, +path: String, +fields: List<&2, String>, +settings: Settings, +meter: Meter, +recursive: String,
   +patterns: List<&2, String>, +jobs: Nat) -> IO(Unit):
   match watch:
@@ -911,7 +1136,7 @@ def scan_or_watch(watch: Bool, +path: String, +fields: List<&2, String>, +settin
     case False{}:
       do IO<Unit>:
         scanned : Host.Reply <- Host.scan(path, recursive)
-        on_scan(scanned, settings, meter, patterns, jobs)
+        on_scan(scanned, settings, meter, patterns, jobs, batch_window(fields))
 
 # Prices are checked in check_cost before the run starts, so here a bad one cannot occur.
 def money(found: Maybe<&2, U32>, +fallback: U32) -> U32:
@@ -983,10 +1208,18 @@ def price_meter(manual: Bool, +provider: String, +fields: List<&2, String>, fram
     case False{}:
       catalog_or_free(String.is_empty(Options.get(fields, "price")), Options.get(fields, "price"), provider, fields, frames, custom)
 
+def batch_check(bad: Bool) -> IO(Unit):
+  match bad:
+    case True{}:
+      IO.die(Unit, 1, "--batch works with the openai, doubleword and openrouter providers, and with local servers that have a batch API.")
+    case False{}:
+      IO.pure(Unit, Unit{})
+
 def run(path: String, +fields: List<&2, String>, +settings: Settings) -> IO(Unit):
   match settings:
     case Config{+provider, +base, _, +model, +frames, _, _, _, +recursive, +custom, +jobs, +patterns, +template, _, _, _, _, _}:
       do IO<Unit>:
+        batch_check(String.eq(Options.get(fields, "batch"), "true") && String.is_empty(Batch.style(provider)))
         IO.print("Provider: " ++ provider ++ "  Model: " ++ model ++ "  Endpoint: " ++ base ++ "  Jobs: " ++ Nat.show(jobs))
         log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))
         log_nonempty("Template: " ++ template, String.is_empty(template))
@@ -1201,8 +1434,12 @@ def check_cost(+run: List<&2, String>) -> IO(Unit):
 # --watch runs until stopped, so it cannot make a plan to apply later.
 def check_watch(+run: List<&2, String>) -> IO(Unit):
   +watch = String.eq(Options.get(run, "watch"), "true")
+  +batch = String.eq(Options.get(run, "batch"), "true")
   die_with(error_if(watch && String.eq(Options.get(run, "dry-run"), "true"), "--watch and --dry-run cannot be used together.",
-    error_if(bad_count(Options.get(run, "watch-every")), "--watch-every takes whole seconds, like 2", None{})))
+    error_if(bad_count(Options.get(run, "watch-every")), "--watch-every takes whole seconds, like 2",
+      error_if(watch && batch, "--watch and --batch cannot be used together.",
+        error_if(batch && Bool.not(String.is_empty(Options.get(run, "budget"))),
+          "--budget cannot be used with --batch: a batch is paid for as a whole once it is sent.", None{})))))
 
 def check_subfolders(+run: List<&2, String>) -> IO(Unit):
   +field = Folder.field_key(Folder.read_mode(Options.get(run, "subfolders")))

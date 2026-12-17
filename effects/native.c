@@ -220,10 +220,14 @@ static int ar_sub_dir(int dir, const char *path, const char **leaf, bool create)
   return fd;
 }
 
+/* --batch state, read by the HTTP and rename effects. */
+enum { AR_BATCH_OFF, AR_BATCH_COLLECT, AR_BATCH_REPLAY };
+static int ar_batch_mode = AR_BATCH_OFF;
 #include "effects/files.h"
 #include "effects/journal.h"
 #include "effects/photo.h"
 #include "effects/media.h"
+#include "effects/batch.h"
 #include "effects/pattern.h"
 #include "effects/date.h"
 #include "effects/price.h"
@@ -267,6 +271,11 @@ static void __attribute__((constructor)) ar_use_apply_plan(void) { io_eff(CID(ap
 #ifdef CID(runs_native)
 static Term ar_io_runs(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 0, ar_runs); }
 static void __attribute__((constructor)) ar_use_runs(void) { io_eff(CID(runs_native), ar_io_runs); }
+#endif
+
+#ifdef CID(batch_native)
+static Term ar_io_batch(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 4, ar_batch); }
+static void __attribute__((constructor)) ar_use_batch(void) { io_eff(CID(batch_native), ar_io_batch); }
 #endif
 
 #ifdef CID(http_native)

@@ -169,6 +169,7 @@ static const char *ar_candidate(const char *stem, const char *ext, unsigned i, c
 static void ar_rename(void *task) {
   ARWork *w = task;
   const char *path = w->arg[0], *named = w->arg[1], *shown = w->arg[2], *expected = w->arg[3];
+  if (ar_batch_mode == AR_BATCH_COLLECT) { ar_message(w, "collecting batch requests"); return; }
   /* A name may start with the folder --subfolders puts the file in. */
   const char *stem = strrchr(named, '/');
   size_t sub_len = stem ? (size_t)(stem - named + 1) : 0;
