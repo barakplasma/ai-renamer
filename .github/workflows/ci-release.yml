@@ -40,7 +40,16 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
+            # The Ubuntu mirror can serve inconsistent indexes during a sync.
+            for delay in 0 5 15; do
+              sleep "$delay"
+              if sudo apt-get -o APT::Update::Error-Mode=any update; then
+                break
+              fi
+              if [[ "$delay" == 15 ]]; then
+                exit 1
+              fi
+            done
             sudo apt-get install -y clang libcurl4-openssl-dev libssl-dev ffmpeg poppler-utils
           else
             brew install ffmpeg poppler
