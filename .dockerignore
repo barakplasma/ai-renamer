@@ -1,0 +1,6 @@
+.build
+.git
+.claude
+.devcontainer
+node_modules
+**/__pycache__

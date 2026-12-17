@@ -48,6 +48,17 @@ ai-renamer --version
 
 The binary needs no Bend compiler. Linux builds target Ubuntu 24.04 and use the system libcurl and OpenSSL libraries. If those are missing on Ubuntu 24.04, install them with `sudo apt install libcurl4t64 libssl3t64`. Video requires FFmpeg and FFprobe. Local PDF extraction requires Poppler's `pdftotext`.
 
+#### Or run it in Docker
+
+Each release also publishes an image for amd64 and arm64 at `ghcr.io/barakplasma/ai-renamer`, with ImageMagick (HEIC, AVIF and WebP), FFmpeg and Poppler inside. Mount the folder at `/files`, run as yourself so renamed files keep their owner, and keep `/home/ai-renamer` in a volume so settings and undo journals outlive the container:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/files" -v ai-renamer-home:/home/ai-renamer \
+  -e OPENAI_API_KEY ghcr.io/barakplasma/ai-renamer /files --provider openai
+```
+
+To use Ollama on the same machine, add `--add-host=host.docker.internal:host-gateway` and `--base-url http://host.docker.internal:11434`. `docker build -t ai-renamer .` builds the same image from source.
+
 ### 2. Choose a model you can run locally
 
 A model server can run on the same machine or at an address you can reach. Use `--provider=local --base-url=URL` with any server that exposes OpenAI Chat Completions. The CLI queries `/v1/models` when you leave out `--model`. If the server has only a chat endpoint, pass its model ID explicitly. The local provider stores its endpoint, model, and API key separately from the other providers. Changing its endpoint clears the previously saved local model and key unless you explicitly supply replacements.
