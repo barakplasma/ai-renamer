@@ -11,6 +11,7 @@ import ./Cost.bend as Cost
 import ./Plan.bend as Plan
 import ./Watch.bend as Watch
 import ./Retry.bend as Retry
+import ./Folder.bend as Folder
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -487,3 +488,53 @@ law usage_adds_up_over_asks:
   {Retry.add_usage("", more) == more : String} &
   {Retry.add_usage("120 8", "130 6") == "250 14" : String} &
   {Retry.add_usage("120 8", "?") == "?" : String}
+
+# --subfolders
+
+# Without --subfolders, or with "off", files stay where they are.
+law no_subfolders_unless_asked:
+  for kind: Core.FileKind
+  for date: String
+  for field: String
+  for style: String
+  {Folder.folder(Folder.read_mode(""), kind, date, field, style) == "" : String} &
+  {Folder.folder(Folder.read_mode("off"), kind, date, field, style) == "" : String}
+
+law subfolders_reads_its_modes:
+  {Folder.read_mode("file-type") == Folder.ByType{} : Folder.Mode} &
+  {Folder.read_mode("date") == Folder.ByDate{} : Folder.Mode} &
+  {Folder.read_mode("company") == Folder.ByField{"company"} : Folder.Mode}
+
+law file_type_folders_follow_the_kind:
+  for date: String
+  for field: String
+  {Folder.folder(Folder.ByType{}, Core.Image{}, date, field, "kebabCase") == "images" : String} &
+  {Folder.folder(Folder.ByType{}, Core.Video{}, date, field, "pascalCase") == "Videos" : String} &
+  {Folder.folder(Folder.ByType{}, Core.PDF{}, date, field, "kebabCase") == "documents" : String} &
+  {Folder.folder(Folder.ByType{}, Core.TextFile{}, date, field, "kebabCase") == "text" : String}
+
+# A year folder and a month folder; no date, no folder.
+law date_folders_are_year_then_month:
+  for kind: Core.FileKind
+  for field: String
+  for style: String
+  {Folder.folder(Folder.ByDate{}, kind, "2026-12-17", field, style) == "2026/12" : String} &
+  {Folder.folder(Folder.ByDate{}, kind, "", field, style) == "" : String} &
+  {Folder.folder(Folder.ByDate{}, kind, "December", field, style) == "" : String}
+
+# A field's value is one folder: slashes and dots cannot leave it.
+law field_folders_stay_one_folder:
+  for kind: Core.FileKind
+  for date: String
+  {Folder.folder(Folder.ByField{"company"}, kind, date, "Acme Corp", "kebabCase") == "acme-corp" : String} &
+  {Folder.folder(Folder.ByField{"company"}, kind, date, "../Acme/Corp", "pathCase") == "acme-corp" : String} &
+  {Folder.folder(Folder.ByField{"company"}, kind, date, "", "kebabCase") == "" : String}
+
+# A file already in its folder stays there, so a second run moves nothing.
+law a_file_in_its_folder_stays:
+  {Folder.place("images", "a.png") == "images/" : String} &
+  {Folder.place("images", "images/a.png") == "" : String} &
+  {Folder.place("images", "trip/images/a.png") == "" : String} &
+  {Folder.place("images", "my-images/a.png") == "images/" : String} &
+  {Folder.place("2026/12", "2026/12/a.jpg") == "" : String} &
+  {Folder.place("", "a.png") == "" : String}

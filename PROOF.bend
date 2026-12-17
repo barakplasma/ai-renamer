@@ -10,6 +10,7 @@ import ./Cost.bend as Cost
 import ./Plan.bend as Plan
 import ./Watch.bend as Watch
 import ./Retry.bend as Retry
+import ./Folder.bend as Folder
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -334,3 +335,22 @@ def Laws.the_prompt_names_every_taken_name():
 
 def Laws.usage_adds_up_over_asks(more):
   ({==}, ({==}, {==}))
+
+
+def Laws.no_subfolders_unless_asked(kind, date, field, style):
+  ({==}, {==})
+
+def Laws.subfolders_reads_its_modes():
+  ({==}, ({==}, {==}))
+
+def Laws.file_type_folders_follow_the_kind(date, field):
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.date_folders_are_year_then_month(kind, field, style):
+  ({==}, ({==}, {==}))
+
+def Laws.field_folders_stay_one_folder(kind, date):
+  ({==}, ({==}, {==}))
+
+def Laws.a_file_in_its_folder_stays():
+  ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
