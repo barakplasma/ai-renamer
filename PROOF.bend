@@ -12,6 +12,7 @@ import ./Watch.bend as Watch
 import ./Retry.bend as Retry
 import ./Folder.bend as Folder
 import ./Photo.bend as Photo
+import ./Providers.bend as Providers
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -382,4 +383,19 @@ def Laws.dates_fall_back_to_the_photo():
   ({==}, ({==}, ({==}, {==})))
 
 def Laws.taken_is_the_photo_date():
+  ({==}, {==})
+
+def Laws.presets_have_addresses():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.presets_read_their_keys():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.versioned_bases_get_no_second_version():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.presets_pick_the_newest_flash():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.other_providers_keep_their_choice():
   ({==}, {==})

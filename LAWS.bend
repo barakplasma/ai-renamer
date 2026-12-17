@@ -13,6 +13,7 @@ import ./Watch.bend as Watch
 import ./Retry.bend as Retry
 import ./Folder.bend as Folder
 import ./Photo.bend as Photo
+import ./Providers.bend as Providers
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -590,3 +591,39 @@ law taken_is_the_photo_date:
   {Template.model_keys(Template.keys("{taken}_{title}"), []) == ["title"] : List<&2, String>} &
   {Template.name("{taken}_{title}", [Template.Value{"title", "Beach"}, Template.Value{"taken", "2024-05-01"}], "kebabCase", 20n, "YYYY") ==
     "2024_beach" : String}
+
+# Each preset knows where its server is, like upstream's provider table.
+law presets_have_addresses:
+  {Providers.url("openrouter") == "https://openrouter.ai/api" : String} &
+  {Providers.url("google") == "https://generativelanguage.googleapis.com/v1beta/openai" : String} &
+  {Providers.url("doubleword") == "https://api.doubleword.ai/v1" : String} &
+  {Providers.url("openai") == "https://api.openai.com" : String} &
+  {Providers.url("ollama") == "http://127.0.0.1:11434" : String}
+
+# A cloud preset finds its key in the environment, in this order.
+law presets_read_their_keys:
+  {Providers.key_names("google") == "GEMINI_API_KEY GOOGLE_API_KEY" : String} &
+  {Providers.key_names("openrouter") == "OPENROUTER_API_KEY" : String} &
+  {Providers.key_names("doubleword") == "DOUBLEWORD_API_KEY" : String} &
+  {Providers.key_names("ollama") == "" : String}
+
+# A base that already ends in a version, like /v1 or /v1beta/openai, is not given a second /v1.
+law versioned_bases_get_no_second_version:
+  {Providers.endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "/v1/chat/completions") ==
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" : String} &
+  {Providers.endpoint("https://openrouter.ai/api", "/v1/chat/completions") == "https://openrouter.ai/api/v1/chat/completions" : String} &
+  {Providers.endpoint("https://api.doubleword.ai/v1/", "/v1/models") == "https://api.doubleword.ai/v1/models" : String} &
+  {Providers.endpoint("http://127.0.0.1:11434", "/api/tags") == "http://127.0.0.1:11434/api/tags" : String}
+
+# Without --model, OpenRouter and Google use their newest plain Gemini Flash.
+law presets_pick_the_newest_flash:
+  {Providers.choose("openrouter", ["meta-llama/llama-4", "google/gemini-2.5-flash", "google/gemini-3-flash",
+    "google/gemini-3-flash-preview", "google/gemini-2.5-flash-lite"]) == "google/gemini-3-flash" : String} &
+  {Providers.choose("google", ["models/gemini-2.5-flash", "models/gemini-3.1-flash", "models/gemini-3.1-pro"]) == "gemini-3.1-flash" : String} &
+  {Providers.choose("google", ["gemini-3.9-flash", "gemini-3.10-flash"]) == "gemini-3.10-flash" : String} &
+  {Providers.choose("google", ["gemini-pro"]) == "" : String}
+
+# Other providers still prefer a model family that reads images.
+law other_providers_keep_their_choice:
+  {Providers.choose("ollama", ["qwen3:8b", "llava:7b"]) == "llava:7b" : String} &
+  {Providers.choose("doubleword", ["Qwen/Qwen3-VL-30B"]) == "Qwen/Qwen3-VL-30B" : String}
