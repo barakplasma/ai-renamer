@@ -13,6 +13,7 @@ import ./Retry.bend as Retry
 import ./Folder.bend as Folder
 import ./Photo.bend as Photo
 import ./Providers.bend as Providers
+import ./Batch.bend as Batch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -399,3 +400,18 @@ def Laws.presets_pick_the_newest_flash():
 
 def Laws.other_providers_keep_their_choice():
   ({==}, {==})
+
+def Laws.batch_styles():
+  ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
+
+def Laws.batch_states():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.batch_window_defaults():
+  ({==}, {==})
+
+def Laws.batch_polls_back_off():
+  ({==}, ({==}, {==}))
+
+def Laws.batch_creates_a_files_batch():
+  {==}

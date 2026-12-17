@@ -14,6 +14,7 @@ import ./Retry.bend as Retry
 import ./Folder.bend as Folder
 import ./Photo.bend as Photo
 import ./Providers.bend as Providers
+import ./Batch.bend as Batch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -627,3 +628,35 @@ law presets_pick_the_newest_flash:
 law other_providers_keep_their_choice:
   {Providers.choose("ollama", ["qwen3:8b", "llava:7b"]) == "llava:7b" : String} &
   {Providers.choose("doubleword", ["Qwen/Qwen3-VL-30B"]) == "Qwen/Qwen3-VL-30B" : String}
+
+# --batch sends OpenAI-style providers a file and OpenRouter an inline list; the others have no batch API here.
+law batch_styles:
+  {Batch.style("openrouter") == "inline" : String} &
+  {Batch.style("openai") == "files" : String} &
+  {Batch.style("doubleword") == "files" : String} &
+  {Batch.style("local") == "files" : String} &
+  {Batch.style("ollama") == "" : String} &
+  {Batch.style("google") == "" : String}
+
+# Only completed answers are used; a failed, expired or cancelled batch stops the run.
+law batch_states:
+  {Batch.state("completed") == Batch.Finished{} : Batch.State} &
+  {Batch.state("expired") == Batch.Stopped{} : Batch.State} &
+  {Batch.state("cancelled") == Batch.Stopped{} : Batch.State} &
+  {Batch.state("in_progress") == Batch.Waiting{} : Batch.State} &
+  {Batch.state("validating") == Batch.Waiting{} : Batch.State}
+
+# The cheapest window is the default.
+law batch_window_defaults:
+  {Batch.window("") == "24h" : String} &
+  {Batch.window("1h") == "1h" : String}
+
+# Polling starts every 5 seconds and slows to once a minute.
+law batch_polls_back_off:
+  {Batch.next_wait(Batch.first_wait()) == 10000 : U32} &
+  {Batch.next_wait(40000) == 60000 : U32} &
+  {Batch.next_wait(60000) == 60000 : U32}
+
+law batch_creates_a_files_batch:
+  {Batch.create_body("file-abc", "24h") ==
+    "{\"input_file_id\":\"file-abc\",\"endpoint\":\"/v1/chat/completions\",\"completion_window\":\"24h\"}" : String}
