@@ -297,7 +297,7 @@ def format_date(+text: String, format: String) -> String:
 # 0 text, 1 written as it is (numbers), 2 date, 3 the original name.
 def kind(+key: String) -> U32:
   (Bool.to_u32(Core.one_of(["number", "amount", "currency"], key)) +
-    2 * Bool.to_u32(Core.one_of(["date", "modified", "today"], key)) +
+    2 * Bool.to_u32(Core.one_of(["date", "taken", "modified", "today"], key)) +
     3 * Bool.to_u32(String.eq(key, "original")) : U32)
 
 def joiner(+style: String) -> String:
@@ -354,9 +354,20 @@ def lookup(values: List<&2, Value>, +key: String) -> String:
     case Con{Value{name, text}, rest}:
       Core.choose_match(String.eq(name, key), text, lookup(rest, key))
 
-# {date} without a date the model could read is the day the file changed.
+# The day a photo was taken, else the day the file changed.
+def day_of(+values: List<&2, Value>) -> String:
+  Core.or_default(lookup(values, "taken"), lookup(values, "modified"))
+
+def fallback_of(dated: Bool, +values: List<&2, Value>) -> String:
+  match dated:
+    case True{}:
+      day_of(values)
+    case False{}:
+      ""
+
+# {date} without a date the model could read, and {taken} for a file that is not a photo, use day_of.
 def value_of(+values: List<&2, Value>, +key: String) -> String:
-  Core.or_default(lookup(values, key), lookup(values, Core.choose_match(String.eq(key, "date"), "modified", "")))
+  Core.or_default(lookup(values, key), fallback_of(String.eq(key, "date") || String.eq(key, "taken"), values))
 
 def format_all(keys: List<&2, String>, +values: List<&2, Value>, +style: String, +chars: Nat, +format: String) -> List<&2, String>:
   match keys:
@@ -539,7 +550,7 @@ def answer_values(+answer: String, +keys: List<&2, String>) -> List<&2, Value>:
   or_title(line_values(lines, keys), lines)
 
 def file_keys() -> List<&2, String>:
-  ["original", "modified", "today"]
+  ["original", "taken", "modified", "today"]
 
 # The fields the model fills in: each once, without the file's own.
 def model_keys(keys: List<&2, String>, +seen: List<&2, String>) -> List<&2, String>:

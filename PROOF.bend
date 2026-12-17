@@ -6,6 +6,14 @@ import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
 import ./Template.bend as Template
+import ./Cost.bend as Cost
+import ./Plan.bend as Plan
+import ./Watch.bend as Watch
+import ./Retry.bend as Retry
+import ./Folder.bend as Folder
+import ./Photo.bend as Photo
+import ./Providers.bend as Providers
+import ./Batch.bend as Batch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -222,3 +230,188 @@ def Laws.the_json_object_is_found_after_thinking():
 
 def Laws.the_original_name_has_no_folder_or_extension():
   ({==}, ({==}, {==}))
+
+def Laws.zero_price_costs_nothing():
+  {==}
+
+def Laws.costs_add_up():
+  {==}
+
+def Laws.costs_round_up():
+  ({==}, ({==}, {==}))
+
+def Laws.more_tokens_never_cost_less():
+  {==}
+
+def Laws.huge_costs_saturate():
+  {==}
+
+def Laws.prices_are_read_as_dollars_per_million_tokens():
+  ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
+
+def Laws.budgets_are_read_as_dollars():
+  ({==}, ({==}, {==}))
+
+def Laws.a_file_is_sent_only_when_it_fits():
+  ({==}, ({==}, {==}))
+
+def Laws.settling_releases_the_reservation():
+  {==}
+
+def Laws.without_a_budget_every_file_goes():
+  {==}
+
+def Laws.shown_amounts_round_up():
+  ({==}, ({==}, {==}))
+
+def Laws.reservations_cover_the_typical_cost():
+  ({==}, ({==}, ({==}, {==})))
+def Laws.real_costs_come_from_reported_usage():
+  ({==}, ({==}, ({==}, {==})))
+
+
+def Laws.apply_moves_an_unchanged_file_to_a_free_name():
+  {==}
+
+def Laws.apply_twice_leaves_renamed_files_alone():
+  {==}
+
+def Laws.apply_never_moves_a_changed_file(planned):
+  match planned:
+    case Rollback.Missing{}:
+      {==}
+    case Rollback.Matching{}:
+      {==}
+    case Rollback.Different{}:
+      {==}
+
+def Laws.apply_never_overwrites_a_taken_name():
+  ({==}, {==})
+
+def Laws.apply_policy_matches_host_order():
+  {==}
+
+def Laws.dry_run_reports_what_it_would_rename():
+  ({==}, ({==}, {==}))
+
+def Laws.watch_leaves_known_files_alone(previous, stamp):
+  {==}
+
+def Laws.watch_waits_while_a_file_is_empty(previous):
+  {==}
+
+def Laws.watch_waits_until_a_file_stops_changing():
+  ({==}, {==})
+
+def Laws.watch_renames_a_file_that_stopped_changing():
+  {==}
+
+def Laws.watch_leaves_files_there_at_start_alone():
+  {==}
+
+def Laws.watch_renames_a_new_file_once():
+  ({==}, ({==}, {==}))
+
+def Laws.watch_renames_a_download_once_its_content_comes():
+  {==}
+
+def Laws.watch_skips_hidden_and_unsupported_files():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.a_free_or_own_name_is_used(asked, most):
+  ({==}, {==})
+
+def Laws.a_taken_name_is_asked_again():
+  ({==}, {==})
+
+def Laws.asking_stops_after_three_answers():
+  {==}
+
+def Laws.a_budget_allows_one_ask():
+  {==}
+
+def Laws.the_check_reads_the_host_answer():
+  ({==}, ({==}, {==}))
+
+def Laws.the_prompt_names_every_taken_name():
+  ({==}, {==})
+
+def Laws.usage_adds_up_over_asks(more):
+  ({==}, ({==}, {==}))
+
+
+def Laws.no_subfolders_unless_asked(kind, date, field, style):
+  ({==}, {==})
+
+def Laws.subfolders_reads_its_modes():
+  ({==}, ({==}, {==}))
+
+def Laws.file_type_folders_follow_the_kind(date, field):
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.date_folders_are_year_then_month(kind, field, style):
+  ({==}, ({==}, {==}))
+
+def Laws.field_folders_stay_one_folder(kind, date):
+  ({==}, ({==}, {==}))
+
+def Laws.a_file_in_its_folder_stays():
+  ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
+
+def Laws.documents_go_together():
+  ({==}, ({==}, {==}))
+
+def Laws.photo_formats_are_images():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.no_details_without_metadata(place):
+  match place:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_hidden_place_is_left_out():
+  ({==}, {==})
+
+def Laws.the_place_is_where_it_was_taken():
+  ({==}, {==})
+
+def Laws.a_photo_is_dated_by_its_day():
+  ({==}, ({==}, {==}))
+
+def Laws.dates_fall_back_to_the_photo():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.taken_is_the_photo_date():
+  ({==}, {==})
+
+def Laws.presets_have_addresses():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.presets_read_their_keys():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.versioned_bases_get_no_second_version():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.presets_pick_the_newest_flash():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.other_providers_keep_their_choice():
+  ({==}, {==})
+
+def Laws.batch_styles():
+  ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
+
+def Laws.batch_states():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.batch_window_defaults():
+  ({==}, {==})
+
+def Laws.batch_polls_back_off():
+  ({==}, ({==}, {==}))
+
+def Laws.batch_creates_a_files_batch():
+  {==}

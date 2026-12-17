@@ -1,7 +1,9 @@
 /* Direct Bend effects. Included by the native C emitter. */
 #include <curl/curl.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <spawn.h>
+#include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -148,39 +150,88 @@ static int ar_mutations(const char *state) {
 /* Some filesystems (e.g. 9p, used for ChromeOS shared folders) reject
    RENAME_NOREPLACE. linkat() also fails if dst exists, and keeps the inode.
    A crash between the two calls leaves the file under both names. */
-static int ar_link_move(int fd, const char *src, const char *dst) {
+static int ar_link_move(int sfd, const char *src, int dfd, const char *dst) {
   struct stat from, to;
-  if (linkat(fd, src, fd, dst, 0) != 0) return -1;
+  if (linkat(sfd, src, dfd, dst, 0) != 0) return -1;
   int error = 0;
-  if (fstatat(fd, src, &from, AT_SYMLINK_NOFOLLOW) != 0 ||
-      fstatat(fd, dst, &to, AT_SYMLINK_NOFOLLOW) != 0) error = errno;
+  if (fstatat(sfd, src, &from, AT_SYMLINK_NOFOLLOW) != 0 ||
+      fstatat(dfd, dst, &to, AT_SYMLINK_NOFOLLOW) != 0) error = errno;
   /* If src was replaced after the link, unlinking it would delete the new file. */
   else if (from.st_dev != to.st_dev || from.st_ino != to.st_ino) error = EBUSY;
-  else if (unlinkat(fd, src, 0) != 0) error = errno;
+  else if (unlinkat(sfd, src, 0) != 0) error = errno;
   if (!error) return 0;
   /* Undo the link only while src still names the file; otherwise dst may be its last name. */
-  if (fstatat(fd, src, &from, AT_SYMLINK_NOFOLLOW) == 0 &&
-      fstatat(fd, dst, &to, AT_SYMLINK_NOFOLLOW) == 0 &&
-      from.st_dev == to.st_dev && from.st_ino == to.st_ino) unlinkat(fd, dst, 0);
+  if (fstatat(sfd, src, &from, AT_SYMLINK_NOFOLLOW) == 0 &&
+      fstatat(dfd, dst, &to, AT_SYMLINK_NOFOLLOW) == 0 &&
+      from.st_dev == to.st_dev && from.st_ino == to.st_ino) unlinkat(dfd, dst, 0);
   errno = error;
   return -1;
 }
 #endif
-static int ar_exclusive(int fd, const char *src, const char *dst) {
+/* Moves src in sfd to dst in dfd, never over a file that is there. */
+static int ar_exclusive_to(int sfd, const char *src, int dfd, const char *dst) {
 #ifdef __APPLE__
-  return renameatx_np(fd, src, fd, dst, RENAME_EXCL);
+  return renameatx_np(sfd, src, dfd, dst, RENAME_EXCL);
 #else
-  int result = renameat2(fd, src, fd, dst, RENAME_NOREPLACE);
-  if (result != 0 && (errno == EINVAL || errno == ENOSYS)) return ar_link_move(fd, src, dst);
+  int result = renameat2(sfd, src, dfd, dst, RENAME_NOREPLACE);
+  if (result != 0 && (errno == EINVAL || errno == ENOSYS)) return ar_link_move(sfd, src, dfd, dst);
   return result;
 #endif
 }
+/* A name under a folder, like "images/beach.jpg" or "2026/12/beach.jpg":
+   at most three folders, each a safe name. */
+static bool ar_sub_ok(const char *path) {
+  char part[256];
+  unsigned depth = 0;
+  for (const char *at = path;; ++depth) {
+    const char *end = strchr(at, '/');
+    size_t n = end ? (size_t)(end - at) : strlen(at);
+    if (depth > 3 || n == 0 || n >= sizeof part) return false;
+    memcpy(part, at, n); part[n] = 0;
+    if (!ar_component(part)) return false;
+    if (!end) return true;
+    at = end + 1;
+  }
+}
+/* The folder under dir that path is in, opened without following links
+   and made when create is set, and the last name in path. -1 with ENOENT
+   when a folder is not there. */
+static int ar_sub_dir(int dir, const char *path, const char **leaf, bool create) {
+  const char *slash = strrchr(path, '/');
+  *leaf = slash ? slash + 1 : path;
+  int fd = fcntl(dir, F_DUPFD_CLOEXEC, 0);
+  char part[256];
+  for (const char *at = path; fd >= 0 && slash && at <= slash;) {
+    const char *end = strchr(at, '/');
+    size_t n = (size_t)(end - at);
+    if (n == 0 || n >= sizeof part) { close(fd); errno = EINVAL; return -1; }
+    memcpy(part, at, n); part[n] = 0;
+    int next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (next < 0 && errno == ENOENT && create) {
+      if ((mkdirat(fd, part, 0777) == 0 && fsync(fd) == 0) || errno == EEXIST)
+        next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    }
+    int error = errno;
+    close(fd);
+    errno = error;
+    fd = next;
+    at = end + 1;
+  }
+  return fd;
+}
 
+/* --batch state, read by the HTTP and rename effects. */
+enum { AR_BATCH_OFF, AR_BATCH_COLLECT, AR_BATCH_REPLAY };
+static int ar_batch_mode = AR_BATCH_OFF;
 #include "effects/files.h"
 #include "effects/journal.h"
+#include "effects/photo.h"
 #include "effects/media.h"
+#include "effects/batch.h"
 #include "effects/pattern.h"
 #include "effects/date.h"
+#include "effects/price.h"
+#include "effects/watch.h"
 
 #ifdef CID(load_config_native)
 static Term ar_io_load_config(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_load); }
@@ -198,7 +249,7 @@ static void __attribute__((constructor)) ar_use_scan(void) { io_eff(CID(scan_nat
 #endif
 
 #ifdef CID(begin_run_native)
-static Term ar_io_begin_run(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 0, ar_begin); }
+static Term ar_io_begin_run(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_begin); }
 static void __attribute__((constructor)) ar_use_begin_run(void) { io_eff(CID(begin_run_native), ar_io_begin_run); }
 #endif
 
@@ -212,9 +263,19 @@ static Term ar_io_rollback(Env e, Term *f, IoWork *w) { return ar_start(e, f, w,
 static void __attribute__((constructor)) ar_use_rollback(void) { io_eff(CID(rollback_native), ar_io_rollback); }
 #endif
 
+#ifdef CID(apply_plan_native)
+static Term ar_io_apply_plan(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_apply); }
+static void __attribute__((constructor)) ar_use_apply_plan(void) { io_eff(CID(apply_plan_native), ar_io_apply_plan); }
+#endif
+
 #ifdef CID(runs_native)
 static Term ar_io_runs(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 0, ar_runs); }
 static void __attribute__((constructor)) ar_use_runs(void) { io_eff(CID(runs_native), ar_io_runs); }
+#endif
+
+#ifdef CID(batch_native)
+static Term ar_io_batch(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 4, ar_batch); }
+static void __attribute__((constructor)) ar_use_batch(void) { io_eff(CID(batch_native), ar_io_batch); }
 #endif
 
 #ifdef CID(http_native)
@@ -227,6 +288,11 @@ static Term ar_io_material(Env e, Term *f, IoWork *w) { return ar_start(e, f, w,
 static void __attribute__((constructor)) ar_use_material(void) { io_eff(CID(material_native), ar_io_material); }
 #endif
 
+#ifdef CID(photo_info_native)
+static Term ar_io_photo_info(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_photo_info); }
+static void __attribute__((constructor)) ar_use_photo_info(void) { io_eff(CID(photo_info_native), ar_io_photo_info); }
+#endif
+
 #ifdef CID(docling_native)
 static Term ar_io_docling(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 3, ar_docling); }
 static void __attribute__((constructor)) ar_use_docling(void) { io_eff(CID(docling_native), ar_io_docling); }
@@ -237,7 +303,22 @@ static Term ar_io_regex(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 3,
 static void __attribute__((constructor)) ar_use_regex(void) { io_eff(CID(regex_native), ar_io_regex); }
 #endif
 
+#ifdef CID(name_check_native)
+static Term ar_io_name_check(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_name_check); }
+static void __attribute__((constructor)) ar_use_name_check(void) { io_eff(CID(name_check_native), ar_io_name_check); }
+#endif
+
+#ifdef CID(watch_wait_native)
+static Term ar_io_watch_wait(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_watch_wait); }
+static void __attribute__((constructor)) ar_use_watch_wait(void) { io_eff(CID(watch_wait_native), ar_io_watch_wait); }
+#endif
+
 #ifdef CID(date_native)
 static Term ar_io_date(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_date); }
 static void __attribute__((constructor)) ar_use_date(void) { io_eff(CID(date_native), ar_io_date); }
+#endif
+
+#ifdef CID(price_native)
+static Term ar_io_price(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_price); }
+static void __attribute__((constructor)) ar_use_price(void) { io_eff(CID(price_native), ar_io_price); }
 #endif
