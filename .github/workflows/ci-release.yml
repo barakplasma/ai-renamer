@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && '["linux-amd64","linux-arm64","darwin-amd64","darwin-arm64"]' || '["linux-amd64","linux-arm64"]') }}
+        target: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '["linux-amd64","linux-arm64","darwin-amd64","darwin-arm64"]' || '["linux-amd64","linux-arm64"]') }}
     runs-on: ${{ fromJSON('{"linux-amd64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","darwin-amd64":"macos-15-intel","darwin-arm64":"macos-15"}')[matrix.target] }}
     env:
       BEND_NO_TELEMETRY: '1'
@@ -132,7 +132,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: npm-package
           path: dist

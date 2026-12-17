@@ -8,6 +8,14 @@
     "url": "git+https://github.com/barakplasma/ai-renamer.git",
     "directory": "npm"
   },
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
   "engines": {
     "node": ">=18"
   },
