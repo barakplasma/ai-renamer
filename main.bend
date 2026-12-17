@@ -197,7 +197,7 @@ def templated(answer: Host.Reply, +keys: List<&2, String>, files: List<&2, Templ
       IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}})
 
 def suggest_fields(provider: String, base: String, key: String, model: String, frames: Nat, style: String, +chars: Nat,
-  language: String, custom: String, +template: String, format: String, path: String, +shown: String, +stamp: String, kind: String) -> IO(Report):
+  language: String, custom: String, +template: String, format: String, +path: String, +shown: String, +stamp: String, kind: String) -> IO(Report):
   +keys = Template.model_keys(Template.keys(template), [])
   do IO<Report>:
     answer : Host.Reply <- ask_fields(List.is_empty(&2, String, keys), provider, base, key, model, kind, frames, path,
