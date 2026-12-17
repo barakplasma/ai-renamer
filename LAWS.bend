@@ -12,6 +12,7 @@ import ./Plan.bend as Plan
 import ./Watch.bend as Watch
 import ./Retry.bend as Retry
 import ./Folder.bend as Folder
+import ./Photo.bend as Photo
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -544,3 +545,48 @@ law a_file_in_its_folder_stays:
   {Folder.place("images", "my-images/a.png") == "images/" : String} &
   {Folder.place("2026/12", "2026/12/a.jpg") == "" : String} &
   {Folder.place("", "a.png") == "" : String}
+
+# Photos
+
+# gif, webp, avif, heic and heif are photos too.
+law photo_formats_are_images:
+  {Core.classify("gif") == Core.Image{} : Core.FileKind} &
+  {Core.classify("WEBP") == Core.Image{} : Core.FileKind} &
+  {Core.classify("avif") == Core.Image{} : Core.FileKind} &
+  {Core.classify("HEIC") == Core.Image{} : Core.FileKind} &
+  {Core.classify("heif") == Core.Image{} : Core.FileKind}
+
+# A photo without details adds nothing to the prompt.
+law no_details_without_metadata:
+  for place: Bool
+  {Photo.details([], place) == "" : String}
+
+# --hide-location leaves out where a photo was taken and keeps the rest.
+law a_hidden_place_is_left_out:
+  {Photo.details(["2024-05-01 14:30", "Apple", "iPhone 15", "", "", "", "32.0853", "34.7818"], False{}) ==
+    "\n\nPhoto details:\nTaken: 2024-05-01 14:30\nCamera: Apple iPhone 15" : String} &
+  {Photo.details(["", "", "", "", "", "", "32.0853", "34.7818"], False{}) == "" : String}
+
+law the_place_is_where_it_was_taken:
+  {Photo.details(["", "", "", "", "", "", "32.0853", "-34.7818"], True{}) ==
+    "\n\nPhoto details:\nPlace: latitude 32.0853, longitude -34.7818" : String} &
+  {Photo.details(["", "", "", "", "", "", "32.0853", ""], True{}) == "" : String}
+
+# Only a real day dates a photo.
+law a_photo_is_dated_by_its_day:
+  {Photo.taken_day(["2024-05-01 14:30"]) == "2024-05-01" : String} &
+  {Photo.taken_day(["0000:00:00"]) == "" : String} &
+  {Photo.taken_day([]) == "" : String}
+
+# {date} is the date the model read, else the day the photo was taken, else the day the file changed.
+law dates_fall_back_to_the_photo:
+  {Template.value_of([Template.Value{"taken", "2024-05-01"}, Template.Value{"modified", "2026-12-17"}], "date") == "2024-05-01" : String} &
+  {Template.value_of([Template.Value{"taken", ""}, Template.Value{"modified", "2026-12-17"}], "date") == "2026-12-17" : String} &
+  {Template.value_of([Template.Value{"date", "2023-01-02"}, Template.Value{"taken", "2024-05-01"}], "date") == "2023-01-02" : String} &
+  {Template.value_of([Template.Value{"modified", "2026-12-17"}], "taken") == "2026-12-17" : String}
+
+# {taken} is the file's own value, written in the date format; the model never fills it in.
+law taken_is_the_photo_date:
+  {Template.model_keys(Template.keys("{taken}_{title}"), []) == ["title"] : List<&2, String>} &
+  {Template.name("{taken}_{title}", [Template.Value{"title", "Beach"}, Template.Value{"taken", "2024-05-01"}], "kebabCase", 20n, "YYYY") ==
+    "2024_beach" : String}

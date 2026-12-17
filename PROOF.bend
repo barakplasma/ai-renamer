@@ -11,6 +11,7 @@ import ./Plan.bend as Plan
 import ./Watch.bend as Watch
 import ./Retry.bend as Retry
 import ./Folder.bend as Folder
+import ./Photo.bend as Photo
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -357,3 +358,28 @@ def Laws.a_file_in_its_folder_stays():
 
 def Laws.documents_go_together():
   ({==}, ({==}, {==}))
+
+def Laws.photo_formats_are_images():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.no_details_without_metadata(place):
+  match place:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.a_hidden_place_is_left_out():
+  ({==}, {==})
+
+def Laws.the_place_is_where_it_was_taken():
+  ({==}, {==})
+
+def Laws.a_photo_is_dated_by_its_day():
+  ({==}, ({==}, {==}))
+
+def Laws.dates_fall_back_to_the_photo():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.taken_is_the_photo_date():
+  ({==}, {==})
