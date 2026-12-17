@@ -354,3 +354,6 @@ def Laws.field_folders_stay_one_folder(kind, date):
 
 def Laws.a_file_in_its_folder_stays():
   ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
+
+def Laws.documents_go_together():
+  ({==}, ({==}, {==}))

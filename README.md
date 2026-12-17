@@ -197,6 +197,25 @@ A template asks the model only for its fields and puts the name together itself.
 
 Text between two fields belongs to the field after it, so a field without a value takes it along: `{date}_{company}_{amount}` without a company gives `2024-03-09_12.50`. Brackets and signs right around a field go with it, so `{title} ({original})` without an original name gives just the title. Text fields follow `--case`, the title keeps the `--chars` limit, and values without letters such as `18.58` stay whole. Characters a filename cannot have are removed from every value. When no field has a value, the file is left alone. A template that cannot work, like `{YYMMDD}`, stops the run before any file is read. Templates are not saved to `~/ai-renamer.json`. The laws in `LAWS.bend` pin down these rules.
 
+## Sort into subfolders
+
+```sh
+ai-renamer ~/Desktop --subfolders file-type
+ai-renamer ~/Photos -s true --subfolders date
+ai-renamer ./scans --subfolders company --template "{date}_{title}"
+ai-renamer ~/Downloads --subfolders file-type --dry-run
+```
+
+`--subfolders` puts each renamed file in a folder next to it:
+
+| Value | Folder |
+| --- | --- |
+| `file-type` | `images`, `videos`, `documents` (PDFs and what Docling reads) or `text` |
+| `date` | A year folder and a month folder, like `2026/12`: the date the model read for `{date}`, else the day the file last changed |
+| A field, like `company` | The model reads the field from each file, like the company of an invoice. Without `--template` it is asked for a title too, which becomes the name. A file without the field stays where it is |
+
+Folder names follow `--case`, and a value with a slash stays one folder. The folder is made in the file's own folder, so with `-s` each folder gets its own subfolders, and a file that is already in its folder stays there on the next run. The move is journaled like a rename: it never writes over a file, `--dry-run` and `--apply` work with it, and `--rollback` puts the files back where they were (the folders it made stay, empty). `--subfolders` is not saved to `~/ai-renamer.json`. The laws are in `LAWS.bend`, next to `Folder.bend`.
+
 ## Estimate cost and set a budget
 
 ```sh

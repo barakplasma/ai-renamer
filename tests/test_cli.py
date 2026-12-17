@@ -714,6 +714,58 @@ class Renamer(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("Spent: about $2.0000", output)
 
+    def test_subfolders_by_file_type_and_rollback(self):
+        (self.files / "photo.PNG").write_bytes(PNG)
+        (self.files / "notes.txt").write_text("notes")
+        with model("Quarterly Report") as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--subfolders", "file-type")
+            self.assertIn("Renamed: photo.PNG to images/quarterly-report.png", output)
+            self.assertIn("Renamed: notes.txt to text/quarterly-report.txt", output)
+            self.assertEqual((self.files / "images/quarterly-report.png").read_bytes(), PNG)
+            self.assertEqual((self.files / "text/quarterly-report.txt").read_text(), "notes")
+            # A file already in its folder stays there.
+            self.run_cli(self.files, "-s", "true", "-u", url, "-m", "mock", "--subfolders", "file-type")
+        self.assertEqual(sorted(str(p.relative_to(self.files)) for p in self.files.rglob("*")),
+                         ["images", "images/quarterly-report.png", "text", "text/quarterly-report.txt"])
+        run = re.search(r"Run ID: (\S+)", output).group(1)
+        self.assertIn("restored 2 file(s)", self.run_cli("--rollback", run))
+        self.assertEqual((self.files / "photo.PNG").read_bytes(), PNG)
+        self.assertEqual((self.files / "notes.txt").read_text(), "notes")
+
+    def test_subfolders_by_date_and_by_field(self):
+        old = self.files / "old.txt"
+        old.write_text("old")
+        when = time.mktime((2024, 3, 9, 12, 0, 0, 0, 0, -1))
+        os.utime(old, (when, when))
+        with model("Old Notes") as (url, _, _, _):
+            self.run_cli(old, "-u", url, "-m", "mock", "--subfolders", "date")
+        self.assertEqual((self.files / "2024/03/old-notes.txt").read_text(), "old")
+        (self.files / "bill.txt").write_text("bill")
+        (self.files / "memo.txt").write_text("memo")
+        with model('{"title": "Invoice", "company": "Acme Corp"}') as (url, calls, _, _):
+            output = self.run_cli(self.files / "bill.txt", "-u", url, "-m", "mock", "--subfolders", "company")
+            self.assertIn("company", calls[0][2]["prompt"])
+            self.assertIn("title", calls[0][2]["prompt"])
+        self.assertIn("Renamed: bill.txt to acme-corp/invoice.txt", output)
+        with model('{"title": "Memo", "company": null}') as (url, _, _, _):
+            self.run_cli(self.files / "memo.txt", "-u", url, "-m", "mock", "--subfolders", "company")
+        self.assertEqual((self.files / "memo.txt").read_text(), "memo")
+        self.assertEqual(sorted(p.name for p in self.files.iterdir() if p.is_dir()), ["2024", "acme-corp"])
+
+    def test_subfolders_in_a_dry_run_and_its_checks(self):
+        (self.files / "a.txt").write_text("a")
+        (self.files / "b.txt").write_text("b")
+        with model("Quarterly Report") as (url, _, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--subfolders", "file-type", "--dry-run",
+                                  "--jobs", "1")
+            self.assertEqual(sorted(re.findall(r"Would rename: \S+ to (\S+)", output)),
+                             ["text/quarterly-report.txt", "text/quarterly-report1.txt"])
+            self.assertFalse((self.files / "text").exists())
+            self.assertIn("renamed 2,", self.run_cli("--apply"))
+            self.assertEqual(sorted(p.read_text() for p in (self.files / "text").iterdir()), ["a", "b"])
+            output = self.run_cli(self.files, "-u", url, "--subfolders", "{x}", ok=False)
+        self.assertIn("--subfolders takes off, file-type, date or a field like company", output)
+
     def test_dry_run_renames_nothing_and_apply_uses_its_names(self):
         (self.files / "a.txt").write_text("a")
         (self.files / "b.txt").write_text("b")

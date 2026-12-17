@@ -43,6 +43,19 @@ def type_name(kind: Core.FileKind) -> String:
     case Core.Unsupported{}:
       ""
 
+# The kind a file is read as; documents Docling reads count as documents.
+def choose_kind(yes: Bool, value: Core.FileKind, fallback: Core.FileKind) -> Core.FileKind:
+  match yes:
+    case True{}:
+      value
+    case False{}:
+      fallback
+
+def kind_named(+name: String) -> Core.FileKind:
+  choose_kind(String.eq(name, "image"), Core.Image{},
+    choose_kind(String.eq(name, "video"), Core.Video{},
+      choose_kind(String.eq(name, "text"), Core.TextFile{}, Core.PDF{})))
+
 def date_of(ok: Bool, +date: String) -> String:
   match ok:
     case True{}:

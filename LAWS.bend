@@ -513,6 +513,12 @@ law file_type_folders_follow_the_kind:
   {Folder.folder(Folder.ByType{}, Core.PDF{}, date, field, "kebabCase") == "documents" : String} &
   {Folder.folder(Folder.ByType{}, Core.TextFile{}, date, field, "kebabCase") == "text" : String}
 
+# Documents Docling reads go with PDFs.
+law documents_go_together:
+  {Folder.kind_named("docling") == Core.PDF{} : Core.FileKind} &
+  {Folder.kind_named("pdf") == Core.PDF{} : Core.FileKind} &
+  {Folder.kind_named("image") == Core.Image{} : Core.FileKind}
+
 # A year folder and a month folder; no date, no folder.
 law date_folders_are_year_then_month:
   for kind: Core.FileKind

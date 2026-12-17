@@ -168,12 +168,16 @@ static const char *ar_candidate(const char *stem, const char *ext, unsigned i, c
 }
 static void ar_rename(void *task) {
   ARWork *w = task;
-  const char *path = w->arg[0], *stem = w->arg[1], *shown = w->arg[2], *expected = w->arg[3];
-  if (!ar_component(stem)) { ar_message(w, "model did not return a safe filename"); return; }
+  const char *path = w->arg[0], *named = w->arg[1], *shown = w->arg[2], *expected = w->arg[3];
+  /* A name may start with the folder --subfolders puts the file in. */
+  const char *stem = strrchr(named, '/');
+  size_t sub_len = stem ? (size_t)(stem - named + 1) : 0;
+  stem = stem ? stem + 1 : named;
+  if (!ar_sub_ok(named)) { ar_message(w, "model did not return a safe filename"); return; }
   char *parent = ar_parent(path);
   const char *from = ar_name(path);
   struct stat st, dest;
-  int dir = ar_open_parent(parent, &st), lock = -1;
+  int dir = ar_open_parent(parent, &st), lock = -1, into = -1;
   if (dir < 0) { ar_error(w, "open target directory", errno); free(parent); return; }
   ARStamp stamp;
   if (!ar_hash(dir, from, &stamp) || !ar_stamp_matches(stamp, expected)) {
@@ -184,40 +188,47 @@ static void ar_rename(void *task) {
   pthread_mutex_lock(&ar_run_mutex);
   if (ar_journal < 0 || ar_journal_broken) { ar_message(w, "no writable recovery journal"); goto unlock; }
   if (!ar_planning && (lock = ar_mutations(ar_run_dir)) < 0) { ar_error(w, "lock changes", errno); goto unlock; }
+  const char *leaf;
+  into = ar_sub_dir(dir, named, &leaf, !ar_planning);
+  if (into < 0 && (ar_planning ? errno != ENOENT : true)) { ar_error(w, "open the subfolder", errno); goto unlock; }
   for (unsigned i = 0; i < 100000; ++i) {
-    char candidate[256];
+    char candidate[256], to[1024];
     const char *bad = ar_candidate(stem, ext, i, candidate);
     if (bad) { ar_message(w, bad); break; }
-    if (!strcmp(from, candidate)) { ar_text(&w->out, shown); break; }
-    if (fstatat(dir, candidate, &dest, AT_SYMLINK_NOFOLLOW) == 0) continue;
-    if (errno != ENOENT) { ar_error(w, "check destination", errno); break; }
-    if (ar_planning && ar_is_planned(parent, candidate)) continue;
+    if (!sub_len && !strcmp(from, candidate)) { ar_text(&w->out, shown); break; }
+    snprintf(to, sizeof to, "%.*s%s", (int)sub_len, named, candidate);
+    if (into >= 0 && fstatat(into, candidate, &dest, AT_SYMLINK_NOFOLLOW) == 0) continue;
+    if (into >= 0 && errno != ENOENT) { ar_error(w, "check destination", errno); break; }
+    if (ar_planning && ar_is_planned(parent, to)) continue;
     if (!ar_is_same(dir, from, stamp)) { ar_message(w, "source changed before rename"); break; }
-    ARMove record = {(uint64_t)st.st_dev, (uint64_t)st.st_ino, stamp, parent, (char *)from, candidate};
+    ARMove record = {(uint64_t)st.st_dev, (uint64_t)st.st_ino, stamp, parent, (char *)from, to};
     if (!ar_log(record)) {
       ar_journal_broken = true; ar_error(w, ar_planning ? "save plan" : "sync recovery journal", errno); break;
     }
     if (ar_planning) {
-      ar_add_planned(parent, candidate);
+      ar_add_planned(parent, to);
       const char *slash = strrchr(shown, '/');
       if (slash) ar_append(&w->out, shown, (size_t)(slash-shown+1));
-      ar_text(&w->out, candidate);
+      ar_text(&w->out, to);
       break;
     }
     if (!ar_is_same(dir, from, stamp)) { ar_message(w, "source changed while writing journal"); break; }
-    if (ar_exclusive(dir, from, candidate) != 0) { ar_error(w, "exclusive rename", errno); break; }
-    if (fsync(dir) != 0) { ar_error(w, "rename journaled; directory sync failed", errno); break; }
-    if (!ar_is_same(dir, candidate, stamp)) {
+    if (ar_exclusive_to(dir, from, into, candidate) != 0) { ar_error(w, "exclusive rename", errno); break; }
+    if (fsync(into) != 0 || (sub_len && fsync(dir) != 0)) {
+      ar_error(w, "rename journaled; directory sync failed", errno); break;
+    }
+    if (!ar_is_same(into, candidate, stamp)) {
       ar_message(w, "rename journaled; destination identity or metadata changed");
       break;
     }
     const char *last = strrchr(shown, '/');
     if (last) ar_append(&w->out, shown, (size_t)(last-shown+1));
-    ar_text(&w->out, candidate);
+    ar_text(&w->out, to);
     break;
   }
   if (!w->error && !w->out.len) ar_message(w, "no unused filename found");
 unlock:
+  if (into >= 0) close(into);
   if (lock >= 0) close(lock);
   pthread_mutex_unlock(&ar_run_mutex);
 done:
@@ -239,7 +250,7 @@ static bool ar_parse_move(char *line, ARMove *m) {
       ar_unhex(hash, m->stamp.hash, 32) &&
       (m->parent = ar_decode_path(dir)) && m->parent[0] == '/' &&
       (m->from = ar_decode_path(from)) && !strchr(m->from, '/') && strcmp(m->from, ".") && strcmp(m->from, "..") &&
-      (m->to = ar_decode_path(to)) && ar_component(m->to) && strcmp(m->to, m->from);
+      (m->to = ar_decode_path(to)) && ar_sub_ok(m->to) && strcmp(m->to, m->from);
 }
 static void ar_free_move(ARMove *m) { free(m->parent); free(m->from); free(m->to); }
 static int ar_path_state(int dir, const char *name, ARStamp stamp) {
@@ -257,25 +268,29 @@ static const char *ar_undo(ARMove m, const char *policy, size_t *restored) {
   if ((uint64_t)st.st_dev != m.parent_dev || (uint64_t)st.st_ino != m.parent_ino) {
     message = "original directory was replaced";
   } else {
-    int from = ar_path_state(dir, m.from, m.stamp), to = ar_path_state(dir, m.to, m.stamp);
+    const char *leaf;
+    int into = ar_sub_dir(dir, m.to, &leaf, false);
+    int from = ar_path_state(dir, m.from, m.stamp);
+    int to = into >= 0 ? ar_path_state(into, leaf, m.stamp) : errno == ENOENT ? 0 : 2;
     char decision = policy[3*from+to];
-    if (decision == 'r' && from == 0 && to == 1 && ar_is_same(dir, m.to, m.stamp)) {
-      if (ar_exclusive(dir, m.to, m.from) != 0) message = "exclusive restore failed";
-      else if (fsync(dir) != 0) message = "restore journaled; directory sync failed";
+    if (decision == 'r' && from == 0 && to == 1 && ar_is_same(into, leaf, m.stamp)) {
+      if (ar_exclusive_to(into, leaf, dir, m.from) != 0) message = "exclusive restore failed";
+      else if (fsync(dir) != 0 || fsync(into) != 0) message = "restore journaled; directory sync failed";
       else if (!ar_is_same(dir, m.from, m.stamp)) message = "restore journaled; destination identity or metadata changed";
       else ++*restored;
     } else if (decision == 'u' && from == 1 && to == 1) {
       /* An interrupted link+unlink move. Never remove the file's last name. */
       struct stat both;
-      if (fstatat(dir, m.to, &both, AT_SYMLINK_NOFOLLOW) != 0 || both.st_nlink < 2 ||
-          !ar_is_same(dir, m.from, m.stamp) || !ar_is_same(dir, m.to, m.stamp))
+      if (fstatat(into, leaf, &both, AT_SYMLINK_NOFOLLOW) != 0 || both.st_nlink < 2 ||
+          !ar_is_same(dir, m.from, m.stamp) || !ar_is_same(into, leaf, m.stamp))
         message = "original name is occupied or renamed file was changed or removed";
-      else if (unlinkat(dir, m.to, 0) != 0) message = "could not remove the new name";
-      else if (fsync(dir) != 0) message = "new name removed; directory sync failed";
+      else if (unlinkat(into, leaf, 0) != 0) message = "could not remove the new name";
+      else if (fsync(into) != 0) message = "new name removed; directory sync failed";
       else ++*restored;
     } else if (decision != 's' || from != 1 || to == 1) {
       message = "original name is occupied or renamed file was changed or removed";
     }
+    if (into >= 0) close(into);
   }
   close(dir);
   return message;
@@ -389,17 +404,23 @@ static const char *ar_apply_move(ARMove m, const char *policy, int *outcome) {
   if ((uint64_t)st.st_dev != m.parent_dev || (uint64_t)st.st_ino != m.parent_ino) {
     message = "its folder was replaced since the dry run";
   } else {
-    int from = ar_path_state(dir, m.from, m.stamp), to = ar_path_state(dir, m.to, m.stamp);
+    const char *leaf;
+    int into = ar_sub_dir(dir, m.to, &leaf, false);
+    int from = ar_path_state(dir, m.from, m.stamp);
+    int to = into >= 0 ? ar_path_state(into, leaf, m.stamp) : errno == ENOENT ? 0 : 2;
     char step = policy[3*from+to];
+    if (step == 'm' && into < 0) into = ar_sub_dir(dir, m.to, &leaf, true);
     if (step == 'a') *outcome = 2;
     else if (step == 't') message = "the planned name is taken now";
     else if (step != 'm') message = "the file changed or moved since the dry run";
+    else if (into < 0) message = "cannot make its subfolder";
     else if (!ar_log(m)) { ar_journal_broken = true; message = "cannot sync the recovery journal"; }
     else if (!ar_is_same(dir, m.from, m.stamp)) message = "the file changed while the journal was written";
-    else if (ar_exclusive(dir, m.from, m.to) != 0) message = "exclusive rename failed";
-    else if (fsync(dir) != 0) message = "rename journaled; folder sync failed";
-    else if (!ar_is_same(dir, m.to, m.stamp)) message = "rename journaled; the renamed file changed";
+    else if (ar_exclusive_to(dir, m.from, into, leaf) != 0) message = "exclusive rename failed";
+    else if (fsync(into) != 0 || fsync(dir) != 0) message = "rename journaled; folder sync failed";
+    else if (!ar_is_same(into, leaf, m.stamp)) message = "rename journaled; the renamed file changed";
     else *outcome = 1;
+    if (into >= 0) close(into);
   }
   close(dir);
   return message;
@@ -484,22 +505,28 @@ done:
    rename reports it. The rename checks again, so a race only adds a number. */
 static void ar_name_check(void *task) {
   ARWork *w = task;
-  const char *path = w->arg[0], *stem = w->arg[1];
+  const char *path = w->arg[0], *named = w->arg[1];
   const char *answer = "free";
   char *parent = ar_parent(path);
-  const char *from = ar_name(path);
+  const char *from = ar_name(path), *stem = strrchr(named, '/');
+  size_t sub_len = stem ? (size_t)(stem - named + 1) : 0;
+  stem = stem ? stem + 1 : named;
   struct stat st, dest;
-  char candidate[256];
-  int dir = ar_component(stem) ? ar_open_parent(parent, &st) : -1;
+  char candidate[256], to[1024];
+  int dir = ar_sub_ok(named) ? ar_open_parent(parent, &st) : -1, into = -1;
   if (dir >= 0 && !ar_candidate(stem, ar_ext(from), 0, candidate)) {
-    if (!strcmp(from, candidate)) answer = "same";
-    else if (fstatat(dir, candidate, &dest, AT_SYMLINK_NOFOLLOW) == 0) answer = "taken";
+    const char *leaf;
+    snprintf(to, sizeof to, "%.*s%s", (int)sub_len, named, candidate);
+    into = ar_sub_dir(dir, named, &leaf, false);
+    if (!sub_len && !strcmp(from, candidate)) answer = "same";
+    else if (into >= 0 && fstatat(into, candidate, &dest, AT_SYMLINK_NOFOLLOW) == 0) answer = "taken";
     else {
       pthread_mutex_lock(&ar_run_mutex);
-      if (ar_planning && ar_is_planned(parent, candidate)) answer = "taken";
+      if (ar_planning && ar_is_planned(parent, to)) answer = "taken";
       pthread_mutex_unlock(&ar_run_mutex);
     }
   }
+  if (into >= 0) close(into);
   if (dir >= 0) close(dir);
   free(parent);
   ar_text(&w->out, answer);
