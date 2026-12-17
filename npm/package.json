@@ -1,0 +1,25 @@
+{
+  "name": "@barakplasma/ai-renamer",
+  "version": "0.0.0",
+  "description": "AI-assisted file renaming CLI with rollback",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barakplasma/ai-renamer.git",
+    "directory": "npm"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "ai-renamer": "./cli.cjs"
+  },
+  "files": [
+    "cli.cjs",
+    "bin/"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
