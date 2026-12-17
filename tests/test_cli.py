@@ -26,7 +26,7 @@ class ModelServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision"):
+def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision", usage=None):
     requests = []
     hits = Counter()
     active = peak = 0
@@ -66,9 +66,12 @@ def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision"):
                 if answer is None:
                     self.send({"error": {"message": "Model unavailable"}}, 503)
                 elif self.path == "/api/generate":
-                    self.send({"response": answer})
+                    extra = {"prompt_eval_count": usage[0], "eval_count": usage[1]} if usage else {}
+                    self.send({"response": answer, **extra})
                 else:
-                    self.send({"choices": [{"message": {"content": answer}}]})
+                    extra = ({"usage": {"prompt_tokens": usage[0], "completion_tokens": usage[1]}}
+                             if usage else {})
+                    self.send({"choices": [{"message": {"content": answer}}], **extra})
             finally:
                 with lock:
                     active -= 1
@@ -117,6 +120,40 @@ def docling(status="success", text="# Quarterly accounts", http_status=200):
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+@contextmanager
+def catalog(prices):
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(prices).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/api.json", hits
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+PRICES = {
+    "alibaba": {"id": "alibaba", "models": {
+        "qwen4-35b-a3b": {"id": "qwen4-35b-a3b", "cost": {"input": 0.2, "output": 1.0}},
+        "free-model": {"id": "free-model"},
+    }},
+    "other": {"models": {"solo-model": {"cost": {"input": 3, "output": 15}}}},
+}
 
 
 class Renamer(unittest.TestCase):
@@ -561,6 +598,69 @@ class Renamer(unittest.TestCase):
         self.assertIn("100% || 1/1 Files", output)
         self.assertTrue((sub / "nested.txt").exists())
 
+    def test_price_from_catalog_estimates_and_reports_spend(self):
+        for name in ("a.txt", "b.txt"):
+            (self.files / name).write_text("words " * 40)
+        with catalog(PRICES) as (prices, hits), model(usage=(1000, 20)) as (url, calls, _, _):
+            self.env["AI_RENAMER_PRICES_URL"] = prices
+            output = self.run_cli(self.files, "-p", "openai", "-u", url + "/v1", "-m", "mock",
+                                  "--price", "alibaba/qwen4-35b-a3b", "--budget", "1")
+        self.assertEqual(hits, ["/api.json"])
+        self.assertIn("Prices: $0.2000 in, $1.0000 out per million tokens (alibaba on models.dev)", output)
+        self.assertIn("Estimate: 2 files, about $", output)
+        self.assertIn("(budget $1.0000)", output)
+        # 2 x (1000 x $0.20 + 20 x $1.00) per million tokens
+        self.assertIn("Spent: about $0.0005 (budget $1.0000).", output)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(body["max_completion_tokens"] == 2048 for _, _, body in calls))
+        saved = json.loads((self.home / "ai-renamer.json").read_text())
+        self.assertNotIn("budget", json.dumps(saved))
+
+    def test_price_found_by_model_name_alone(self):
+        (self.files / "a.txt").write_text("a")
+        with catalog(PRICES) as (prices, _), model(usage=(10, 2)) as (url, calls, _, _):
+            self.env["AI_RENAMER_PRICES_URL"] = prices
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--price", "solo-model")
+            self.assertIn("Prices: $3.0000 in, $15.0000 out per million tokens (other on models.dev)", output)
+            self.assertIn("Estimate: 1 file, about $", output)
+            self.assertNotIn("num_predict", json.dumps(calls[0][2]))
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--price", "nope/none", ok=False)
+            self.assertIn("Cannot read prices for nope/none: model not found in the price catalog", output)
+
+    def test_budget_skips_files_once_reservations_would_pass_it(self):
+        for index in range(4):
+            (self.files / f"f{index}.txt").write_text("x" * 400)
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--jobs", "1",
+                                  "--price-in", "1000", "--price-out", "1000",
+                                  "--max-output", "100", "--budget", "5")
+        self.assertIn("at most $", output)
+        self.assertIn("Skipped to stay within the budget", output)
+        self.assertIn("to stay within the budget.", output)
+        # Each request holds (400 + 1500 + 100) tokens x $1000 per million = $2.00,
+        # and without usage in the answer the whole $2.00 counts as spent.
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Spent: about $4.0000 (budget $5.0000). Skipped 2 files to stay within the budget.", output)
+        self.assertTrue(all(body["options"]["num_predict"] == 100 for _, _, body in calls))
+        renamed = len(list(self.files.glob("quarterly-report*.txt")))
+        self.assertEqual(renamed, len(calls))
+        self.assertEqual(len(list(self.files.glob("f*.txt"))), 4 - len(calls))
+
+    def test_cost_options_are_checked_before_any_work(self):
+        (self.files / "a.txt").write_text("a")
+        cases = [
+            (["--price-in", "abc", "--price-out", "1"], "--price-in takes US dollars per million tokens"),
+            (["--price-in", "1"], "Give --price-in and --price-out together."),
+            (["--budget", "5000", "--price-in", "1", "--price-out", "1"], "--budget takes US dollars"),
+            (["--max-output", "0"], "--max-output takes a whole number of tokens"),
+            (["-p", "openai", "--budget", "1"], "--budget needs a price"),
+        ]
+        with model() as (url, calls, _, _):
+            for args, message in cases:
+                output = self.run_cli(self.files, "-u", url, "-m", "mock", *args, ok=False)
+                self.assertIn(message, output)
+        self.assertEqual(calls, [])
+        self.assertTrue((self.files / "a.txt").exists())
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and a C compiler")
 class RenamerWithoutRenameNoreplace(Renamer):

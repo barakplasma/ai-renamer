@@ -32,17 +32,26 @@ def model_names(items: List<&2, Value.Json>) -> List<&2, String>:
     case Con{+item, rest}:
       Core.or_default(JsonData.string(Json.get(item, "id")), JsonData.string(Json.get(item, "name"))) <> model_names(rest)
 
-def response_value(ollama: Bool, discovery: Bool, body: Value.Json) -> Host.Reply:
+# Tokens the request used, as "input output", or "?" when the answer does not say.
+def usage_text(+tokens_in: String, +tokens_out: String) -> String:
+  Core.choose_match(String.is_empty(tokens_in) || String.is_empty(tokens_out), "?", tokens_in ++ " " ++ tokens_out)
+
+def openai_usage(+usage: Value.Json) -> String:
+  usage_text(JsonData.number(Json.get(usage, "prompt_tokens")), JsonData.number(Json.get(usage, "completion_tokens")))
+
+# A suggestion comes back as the answer, NUL, then the usage.
+def response_value(ollama: Bool, discovery: Bool, +body: Value.Json) -> Host.Reply:
   match ollama discovery:
     case True{} True{}:
       Host.Output{String.join(model_names(Json.items(Json.get(body, "models"))), "\0")}
     case False{} True{}:
       Host.Output{String.join(model_names(Json.items(Json.get(body, "data"))), "\0")}
     case True{} False{}:
-      Host.Output{JsonData.string(Json.get(body, "response"))}
+      Host.Output{JsonData.string(Json.get(body, "response")) ++ "\0" ++
+        usage_text(JsonData.number(Json.get(body, "prompt_eval_count")), JsonData.number(Json.get(body, "eval_count")))}
     case False{} False{}:
       item = Json.at(Json.get(body, "choices"), 0)
-      Host.Output{JsonData.string(Json.get(Json.get(item, "message"), "content"))}
+      Host.Output{JsonData.string(Json.get(Json.get(item, "message"), "content")) ++ "\0" ++ openai_usage(Json.get(body, "usage"))}
 
 def response_body(ok: Bool, status: String, body: Maybe<&2, Value.Json>, ollama: Bool, discovery: Bool) -> Host.Reply:
   match ok body:
@@ -107,44 +116,65 @@ def message_content(prompt: String, images: List<&2, Value.Json>) -> Value.Json:
       text = Json.obj([("type", Json.str("text")), ("text", Json.str(prompt))])
       Json.arr(text <> first <> rest)
 
-def payload(ollama: Bool, model: String, prompt: String, images: List<&2, Value.Json>) -> Value.Json:
+def payload(ollama: Bool, model: String, prompt: String, images: List<&2, Value.Json>,
+  extra: List<&1, String & Value.Json>) -> Value.Json:
   match ollama:
     case True{}:
-      Json.obj(ollama_fields(model, prompt, images))
+      Json.obj(List.append(&1, String & Value.Json, ollama_fields(model, prompt, images), extra))
     case False{}:
       message = Json.obj([("role", Json.str("user")), ("content", message_content(prompt, images))])
-      Json.obj([("model", Json.str(model)), ("stream", Json.bool(False{})), ("messages", Json.arr([message]))])
+      Json.obj(List.append(&1, String & Value.Json,
+        [("model", Json.str(model)), ("stream", Json.bool(False{})), ("messages", Json.arr([message]))], extra))
 
-def submit(+ollama: Bool, base: String, key: String, model: String, prompt: String, frames: List<&2, String>) -> IO(Host.Reply):
+# --budget caps the answer's length so one request cannot cost more than was set aside for it.
+def limit_field(ollama: Bool, +provider: String, +limit: String) -> String & Value.Json:
+  match ollama:
+    case True{}:
+      ("options", Json.obj([("num_predict", Json.num(limit))]))
+    case False{}:
+      (Core.choose_match(String.eq(provider, "openai"), "max_completion_tokens", "max_tokens"), Json.num(limit))
+
+def limit_fields(none: Bool, +provider: String, +limit: String) -> List<&1, String & Value.Json>:
+  match none:
+    case True{}:
+      []
+    case False{}:
+      [limit_field(String.eq(provider, "ollama"), provider, limit)]
+
+def submit(+ollama: Bool, base: String, key: String, model: String, prompt: String, frames: List<&2, String>,
+  extra: List<&1, String & Value.Json>) -> IO(Host.Reply):
   route = Core.choose_match(ollama, "/api/generate", "/v1/chat/completions")
-  body = Json.print(payload(ollama, model, prompt, image_values(frames, ollama)))
+  body = Json.print(payload(ollama, model, prompt, image_values(frames, ollama), extra))
   do IO<Host.Reply>:
     reply : Host.Reply <- Host.http(endpoint(base, route), Core.choose_match(ollama, "", key), body)
     return response(reply, ollama, False{})
 
-def with_media(parts: List<&2, String>, ollama: Bool, base: String, key: String, model: String, prompt: String, custom: String) -> IO(Host.Reply):
+def with_media(parts: List<&2, String>, ollama: Bool, base: String, key: String, model: String, prompt: String, custom: String,
+  extra: List<&1, String & Value.Json>) -> IO(Host.Reply):
   match parts:
     case Con{+context, images}:
-      submit(ollama, base, key, model, Core.choose_match(String.is_empty(context), "", context ++ "\n\n") ++ prompt ++ custom, images)
+      submit(ollama, base, key, model, Core.choose_match(String.is_empty(context), "", context ++ "\n\n") ++ prompt ++ custom, images, extra)
     case _:
       IO.pure(Host.Reply, Host.Error{"No media could be read."})
 
-def with_text(empty: Bool, text: String, ollama: Bool, base: String, key: String, model: String, prompt: String, custom: String) -> IO(Host.Reply):
+def with_text(empty: Bool, text: String, ollama: Bool, base: String, key: String, model: String, prompt: String, custom: String,
+  extra: List<&1, String & Value.Json>) -> IO(Host.Reply):
   match empty:
     case True{}:
       IO.pure(Host.Reply, Host.Error{"No text content."})
     case False{}:
-      submit(ollama, base, key, model, prompt ++ "\n\nContent:\n" ++ text ++ custom, [])
+      submit(ollama, base, key, model, prompt ++ "\n\nContent:\n" ++ text ++ custom, [], extra)
 
-def use_material(reply: Host.Reply, media: Bool, ollama: Bool, base: String, key: String, model: String, prompt: String, +custom: String) -> IO(Host.Reply):
+def use_material(reply: Host.Reply, media: Bool, ollama: Bool, base: String, key: String, model: String, prompt: String, +custom: String,
+  extra: List<&1, String & Value.Json>) -> IO(Host.Reply):
   match reply media:
     case Host.Error{message} _:
       IO.pure(Host.Reply, Host.Error{message})
     case Host.Output{text} True{}:
-      with_media(Host.unpack(text), ollama, base, key, model, prompt, custom)
+      with_media(Host.unpack(text), ollama, base, key, model, prompt, custom, extra)
     case Host.Output{text} False{}:
       +clean = String.trim(text)
-      with_text(String.is_empty(clean), clean, ollama, base, key, model, prompt, custom)
+      with_text(String.is_empty(clean), clean, ollama, base, key, model, prompt, custom, extra)
 
 def probe_output(status: U32, stdout: Bytes.Bytes, stderr: Bytes.Bytes) -> Host.Reply:
   match status:
@@ -255,8 +285,40 @@ def choose_material(docling: Bool, +kind: String, frames: String, path: String) 
         +base : String = String.trim(env_value(url))
         document_source(String.is_empty(base), base, path)
 
-def suggest(provider: String, base: String, key: String, model: String, +kind: String, frames: String, path: String, prompt: String, +custom: String) -> IO(Host.Reply):
+# The reply is the answer and the usage separated by NUL; answer() and usage() take them apart.
+def suggest(+provider: String, base: String, key: String, model: String, +kind: String, frames: String, path: String, prompt: String,
+  +custom: String, +limit: String) -> IO(Host.Reply):
   do IO<Host.Reply>:
     data : Host.Reply <- choose_material(String.eq(kind, "docling"), kind, frames, path)
     use_material(data, String.eq(kind, "video") || String.eq(kind, "image"), String.eq(provider, "ollama"),
-      base, key, model, prompt, Core.choose_match(String.is_empty(custom), "", "\n\nCustom instructions:\n" ++ custom))
+      base, key, model, prompt, Core.choose_match(String.is_empty(custom), "", "\n\nCustom instructions:\n" ++ custom),
+      limit_fields(String.is_empty(limit), provider, limit))
+
+def answer_part(parts: List<&2, String>) -> String:
+  match parts:
+    case Con{text, _}:
+      text
+    case Nil{}:
+      ""
+
+def usage_part(parts: List<&2, String>) -> String:
+  match parts:
+    case Con{_, Con{usage, _}}:
+      usage
+    case _:
+      "?"
+
+def answer(reply: Host.Reply) -> Host.Reply:
+  match reply:
+    case Host.Output{text}:
+      Host.Output{answer_part(String.split(text, '\0'))}
+    case Host.Error{message}:
+      Host.Error{message}
+
+# A failed request may still have been charged, so it counts as its whole reservation.
+def usage(reply: Host.Reply) -> String:
+  match reply:
+    case Host.Output{text}:
+      usage_part(String.split(text, '\0'))
+    case Host.Error{_}:
+      "?"

@@ -46,10 +46,23 @@ def template_args() -> List<&2, Shake.Arg>:
    Shake.many("date-format", None{}, Some{"date-format"}, "How --template writes dates: YYYY, YY, MM and DD, like DD.MM.YYYY (default: YYYY-MM-DD)",
     False{}, None{}, [])]
 
+# Not saved either: what a run may cost is decided for each run.
+def cost_args() -> List<&2, Shake.Arg>:
+  [Shake.many("price", None{}, Some{"price"},
+    "Look up prices on models.dev, like alibaba/qwen4-35b-a3b, and show an estimate", False{}, None{}, []),
+   Shake.many("price-in", None{}, Some{"price-in"}, "Input price in US dollars per million tokens, like 0.15", False{}, None{}, []),
+   Shake.many("price-out", None{}, Some{"price-out"}, "Output price in US dollars per million tokens, like 0.60", False{}, None{}, []),
+   Shake.many("budget", None{}, Some{"budget"},
+    "Most this run may spend in US dollars, like 0.50. Files that would go over it are skipped", False{}, None{}, []),
+   Shake.many("max-output", None{}, Some{"max-output"}, "Longest answer in tokens with --budget (default: 2048)", False{}, None{}, [])]
+
+def cost_keys() -> List<&2, String>:
+  ["price", "price-in", "price-out", "budget", "max-output"]
+
 def spec() -> Shake.Cli:
   Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
     Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <>
-      List.append(&2, Shake.Arg, template_args(), option_args(options())), [])
+      List.append(&2, Shake.Arg, template_args(), List.append(&2, Shake.Arg, cost_args(), option_args(options()))), [])
 
 def prepend_value(found: List<&2, String>, key: String, rest: List<&2, String>) -> List<&2, String>:
   match found:
@@ -73,9 +86,17 @@ def pairs(+key: String, values: List<&2, String>, rest: List<&2, String>) -> Lis
     case Con{value, more}:
       key <> value <> pairs(key, more, rest)
 
+def last_values(keys: List<&2, String>, +found: Shake.Matched) -> List<&2, String>:
+  match keys:
+    case Nil{}:
+      []
+    case Con{+key, rest}:
+      prepend_value(List.reverse(&2, String, Shake.get_all(found, key)), key, last_values(rest, found))
+
 def run_settings(+found: Shake.Matched) -> List<&2, String>:
   pairs("pattern", Shake.get_all(found, "pattern"),
-    prepend_value(Shake.get_all(found, "template"), "template", prepend_value(Shake.get_all(found, "date-format"), "date-format", [])))
+    prepend_value(Shake.get_all(found, "template"), "template", prepend_value(Shake.get_all(found, "date-format"), "date-format",
+      last_values(cost_keys(), found))))
 
 def read_match(path: Maybe<&2, String>, +found: Shake.Matched) -> Parsed:
   match path:

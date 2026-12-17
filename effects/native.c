@@ -181,6 +181,7 @@ static int ar_exclusive(int fd, const char *src, const char *dst) {
 #include "effects/media.h"
 #include "effects/pattern.h"
 #include "effects/date.h"
+#include "effects/price.h"
 
 #ifdef CID(load_config_native)
 static Term ar_io_load_config(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_load); }
@@ -240,4 +241,9 @@ static void __attribute__((constructor)) ar_use_regex(void) { io_eff(CID(regex_n
 #ifdef CID(date_native)
 static Term ar_io_date(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_date); }
 static void __attribute__((constructor)) ar_use_date(void) { io_eff(CID(date_native), ar_io_date); }
+#endif
+
+#ifdef CID(price_native)
+static Term ar_io_price(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_price); }
+static void __attribute__((constructor)) ar_use_price(void) { io_eff(CID(price_native), ar_io_price); }
 #endif

@@ -124,3 +124,14 @@ def date(seconds: String) -> IO(Reply):
   do IO<Reply>:
     result : Result<&1, &1, U32 & String, String> <- date_native(seconds)
     return decode(result)
+
+def price_native(url: String, id: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# Reads one model's input and output price, in dollars per million tokens, from a models.dev style catalog.
+# The answer is provider, input and output separated by NUL.
+def price(url: String, id: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- price_native(url, id)
+    return decode(result)

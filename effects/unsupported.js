@@ -35,3 +35,6 @@ io_eff(CID(regex_native), () => io_fail(38));
 #ifdef CID(date_native)
 io_eff(CID(date_native), () => io_fail(38));
 #endif
+#ifdef CID(price_native)
+io_eff(CID(price_native), () => io_fail(38));
+#endif

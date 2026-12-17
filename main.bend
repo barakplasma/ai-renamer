@@ -10,13 +10,14 @@ import ./Rollback.bend as Rollback
 import ./Pattern.bend as Pattern
 import ./Template.bend as Template
 import ./JsonData.bend as JsonData
+import ./Cost.bend as Cost
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
 type Settings is Data:
   Config{provider: String, base: String, key: String, model: String, frames: Nat, style: String,
     chars: Nat, language: String, recursive: String, custom: String, jobs: Nat, patterns: List<&2, String>,
-    template: String, date_format: String}
+    template: String, date_format: String, limit: String}
 
 type Target is Data:
   Target{path: String, shown: String, stamp: String}
@@ -25,7 +26,13 @@ type Scan is Data:
   Scan{files: List<&2, Target>, directories: List<&2, String>, warnings: List<&2, String>}
 
 type Report is Data:
-  Report{message: String, failed: Bool}
+  Report{message: String, failed: Bool, usage: String}
+
+# What a request used, as Model.usage gives it: "" when no request was made.
+def with_usage(report: Report, +usage: String) -> Report:
+  match report:
+    case Report{message, failed, _}:
+      Report{message, failed, usage}
 
 def default_url(+provider: String) -> String:
   Core.choose_match(String.eq(provider, "ollama"), "http://127.0.0.1:11434",
@@ -45,6 +52,10 @@ def setting_number(raw: String, fallback: Nat, max: Nat) -> Nat:
 def provider_setting(provider: String, fields: List<&2, String>, +key: String) -> String:
   Options.get(fields, Core.choose_match(String.eq(provider, "local"), Prefs.local_key(key), key))
 
+# --budget caps each answer's length, by --max-output or 2,048 tokens.
+def limit_setting(+fields: List<&2, String>) -> String:
+  Core.choose_match(String.is_empty(Options.get(fields, "budget")), "", Core.or_default(Options.get(fields, "max-output"), "2048"))
+
 def assemble(+fields: List<&2, String>, +provider: String, model: String) -> Settings:
   Config{provider, Core.or_default(provider_setting(provider, fields, "defaultBaseURL"), default_url(provider)),
     provider_setting(provider, fields, "defaultApiKey"), model, setting_number(Options.get(fields, "defaultFrames"), 3n, 64n),
@@ -52,7 +63,7 @@ def assemble(+fields: List<&2, String>, +provider: String, model: String) -> Set
     Core.or_default(Options.get(fields, "defaultLanguage"), "English"), Options.get(fields, "defaultIncludeSubdirectories"),
     Options.get(fields, "defaultCustomPrompt"), setting_number(Options.get(fields, "defaultJobs"), 16n, 64n),
     Options.get_all(fields, "pattern"), Options.get(fields, "template"),
-    Core.or_default(Options.get(fields, "date-format"), "YYYY-MM-DD")}
+    Core.or_default(Options.get(fields, "date-format"), "YYYY-MM-DD"), limit_setting(fields)}
 
 def keep_file(is_file: Bool, path: String, shown: String, stamp: String, acc: List<&2, Target>) -> List<&2, Target>:
   match is_file:
@@ -104,14 +115,14 @@ def log_all(lines: List<&2, String>, +prefix: String) -> IO(Unit):
 def renamed(reply: Host.Reply, shown: String) -> Report:
   match reply:
     case Host.Output{target}:
-      Report{"🟢 Renamed: " ++ shown ++ " to " ++ target, False{}}
+      Report{"🟢 Renamed: " ++ shown ++ " to " ++ target, False{}, ""}
     case Host.Error{message}:
-      Report{"🔴 Rename error: " ++ shown ++ ": " ++ message, True{}}
+      Report{"🔴 Rename error: " ++ shown ++ ": " ++ message, True{}, ""}
 
 def apply_name(+name: String, path: String, +shown: String, stamp: String, empty: Bool) -> IO(Report):
   match empty:
     case True{}:
-      IO.pure(Report, Report{"🔴 Model returned no usable filename: " ++ shown, True{}})
+      IO.pure(Report, Report{"🔴 Model returned no usable filename: " ++ shown, True{}, ""})
     case False{}:
       do IO<Report>:
         result : Host.Reply <- Host.rename_file(path, name, shown, stamp)
@@ -123,15 +134,15 @@ def proposed(result: Host.Reply, path: String, shown: String, stamp: String, sty
       +name = Core.filename(Core.clean_model_text(text), style, chars)
       apply_name(name, path, shown, stamp, String.is_empty(name))
     case Host.Error{message}:
-      IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}})
+      IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}, ""})
 
 def suggest_name(provider: String, base: String, key: String, model: String, frames: Nat, +style: String, +chars: Nat,
-  language: String, custom: String, +path: String, shown: String, stamp: String, kind: String) -> IO(Report):
+  language: String, custom: String, +path: String, shown: String, stamp: String, kind: String, limit: String) -> IO(Report):
   do IO<Report>:
-    result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
-      Nat.show(frames), path, Core.prompt(style, chars, language), custom)
-    report : Report <- proposed(result, path, shown, stamp, style, chars)
-    return report
+    +result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
+      Nat.show(frames), path, Core.prompt(style, chars, language), custom, limit)
+    report : Report <- proposed(Model.answer(result), path, shown, stamp, style, chars)
+    return with_usage(report, Model.usage(result))
 
 # --template: the model fills in fields, the file and the clock the rest.
 def json_text(+value: Value.Json) -> String:
@@ -169,18 +180,19 @@ def fourth(parts: List<&2, String>) -> String:
 def stamp_seconds(stamp: String) -> String:
   fourth(String.split(stamp, ':'))
 
+# With no field for the model to fill, nothing is asked and nothing is used.
 def ask_fields(skip: Bool, provider: String, base: String, key: String, model: String, kind: String, frames: Nat,
-  path: String, prompt: String, custom: String) -> IO(Host.Reply):
+  path: String, prompt: String, custom: String, limit: String) -> IO(Host.Reply):
   match skip:
     case True{}:
-      IO.pure(Host.Reply, Host.Output{""})
+      IO.pure(Host.Reply, Host.Output{"\0"})
     case False{}:
-      Model.suggest(provider, base, key, model, kind, Nat.show(frames), path, prompt, custom)
+      Model.suggest(provider, base, key, model, kind, Nat.show(frames), path, prompt, custom, limit)
 
 def apply_template(+name: String, path: String, +shown: String, stamp: String, empty: Bool) -> IO(Report):
   match empty:
     case True{}:
-      IO.pure(Report, Report{"🔴 No template field had a value: " ++ shown, True{}})
+      IO.pure(Report, Report{"🔴 No template field had a value: " ++ shown, True{}, ""})
     case False{}:
       do IO<Report>:
         result : Host.Reply <- Host.rename_file(path, name, shown, stamp)
@@ -194,34 +206,36 @@ def templated(answer: Host.Reply, +keys: List<&2, String>, files: List<&2, Templ
         style, chars, format)
       apply_template(name, path, shown, stamp, String.is_empty(name))
     case Host.Error{message}:
-      IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}})
+      IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}, ""})
 
 def suggest_fields(provider: String, base: String, key: String, model: String, frames: Nat, style: String, +chars: Nat,
-  language: String, custom: String, +template: String, format: String, +path: String, +shown: String, +stamp: String, kind: String) -> IO(Report):
+  language: String, custom: String, +template: String, format: String, +path: String, +shown: String, +stamp: String, kind: String,
+  limit: String) -> IO(Report):
   +keys = Template.model_keys(Template.keys(template), [])
   do IO<Report>:
-    answer : Host.Reply <- ask_fields(List.is_empty(&2, String, keys), provider, base, key, model, kind, frames, path,
-      Template.prompt(keys, language, chars), custom)
+    +answer : Host.Reply <- ask_fields(List.is_empty(&2, String, keys), provider, base, key, model, kind, frames, path,
+      Template.prompt(keys, language, chars), custom, limit)
     modified : Host.Reply <- Host.date(stamp_seconds(stamp))
     today : Host.Reply <- Host.date("")
-    report : Report <- templated(answer, keys, [Template.Value{"original", Template.stem(shown)},
+    report : Report <- templated(Model.answer(answer), keys, [Template.Value{"original", Template.stem(shown)},
       Template.Value{"modified", reply_text(modified)}, Template.Value{"today", reply_text(today)}],
       template, style, chars, format, path, shown, stamp)
-    return report
+    return with_usage(report, Model.usage(answer))
 
 def suggest_by(plain: Bool, provider: String, base: String, key: String, model: String, frames: Nat, style: String, chars: Nat,
-  language: String, custom: String, template: String, format: String, path: String, shown: String, stamp: String, kind: String) -> IO(Report):
+  language: String, custom: String, template: String, format: String, path: String, shown: String, stamp: String, kind: String,
+  limit: String) -> IO(Report):
   match plain:
     case True{}:
-      suggest_name(provider, base, key, model, frames, style, chars, language, custom, path, shown, stamp, kind)
+      suggest_name(provider, base, key, model, frames, style, chars, language, custom, path, shown, stamp, kind, limit)
     case False{}:
-      suggest_fields(provider, base, key, model, frames, style, chars, language, custom, template, format, path, shown, stamp, kind)
+      suggest_fields(provider, base, key, model, frames, style, chars, language, custom, template, format, path, shown, stamp, kind, limit)
 
 def suggest(settings: Settings, path: String, shown: String, stamp: String, kind: String) -> IO(Report):
   match settings:
-    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format}:
+    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format, limit}:
       suggest_by(String.is_empty(template), provider, base, key, model, frames, style, chars, language, custom, template, format,
-        path, shown, stamp, kind)
+        path, shown, stamp, kind, limit)
 
 def process_kind(kind: Core.FileKind, settings: Settings, path: String, shown: String, stamp: String) -> IO(Report):
   match kind:
@@ -234,7 +248,7 @@ def process_kind(kind: Core.FileKind, settings: Settings, path: String, shown: S
     case Core.TextFile{}:
       suggest(settings, path, shown, stamp, "text")
     case Core.Unsupported{}:
-      IO.pure(Report, Report{"🟡 Unsupported file: " ++ shown, False{}})
+      IO.pure(Report, Report{"🟡 Unsupported file: " ++ shown, False{}, ""})
 
 def process_extension(convert: Bool, ext: String, settings: Settings, path: String, shown: String, stamp: String) -> IO(Report):
   match convert:
@@ -251,30 +265,44 @@ def process_target(target: Target, settings: Settings) -> IO(Report):
     case Target{+path, shown, stamp}:
       process_path(Files.path.extension(path), settings, path, shown, stamp)
 
-def send_result(out: Chan(Report), report: Report, next: IO(Unit)) -> IO(Unit):
+# A file sent to a worker, with the money held back for it.
+type Ticket is Data:
+  Ticket{target: Target, held: U32}
+
+type Outcome is Data:
+  Outcome{report: Report, held: U32}
+
+# Prices and limits for one run. Without --budget the budget is the largest amount and every file goes.
+type Meter is Data:
+  Meter{price: Cost.Price, budget: U32, frames: U32, extra: U32, limit: U32, shown: Bool}
+
+type Dispatch is Data:
+  Dispatch{files: List<&2, Target>, running: Nat, ledger: Cost.Ledger, done: Nat, failed: Bool, skipped: Nat, over: Bool}
+
+def send_result(out: Chan(Outcome), outcome: Outcome, next: IO(Unit)) -> IO(Unit):
   do IO<Unit>:
-    _ : Result<&1, &1, Report, Unit> <- Chan.send(Report, out, report)
+    _ : Result<&1, &1, Outcome, Unit> <- Chan.send(Outcome, out, outcome)
     next
 
-def use_task(item: Maybe<&1, Target>, out: Chan(Report), settings: Settings, next: IO(Unit)) -> IO(Unit):
+def use_task(item: Maybe<&1, Ticket>, out: Chan(Outcome), settings: Settings, next: IO(Unit)) -> IO(Unit):
   match item:
     case None{}:
       IO.pure(Unit, Unit{})
-    case Some{target}:
+    case Some{Ticket{target, held}}:
       do IO<Unit>:
         report : Report <- process_target(target, settings)
-        send_result(out, report, next)
+        send_result(out, Outcome{report, held}, next)
 
-def worker(fuel: Nat, +inbox: Chan(Target), +out: Chan(Report), +settings: Settings) -> IO(Unit):
+def worker(fuel: Nat, +inbox: Chan(Ticket), +out: Chan(Outcome), +settings: Settings) -> IO(Unit):
   match fuel:
     case 0n:
       IO.pure(Unit, Unit{})
     case 1n+left:
       do IO<Unit>:
-        item : Maybe<&1, Target> <- Chan.recv(Target, inbox)
+        item : Maybe<&1, Ticket> <- Chan.recv(Ticket, inbox)
         use_task(item, out, settings, worker(left, inbox, out, settings))
 
-def start_workers(jobs: Nat, +total: Nat, +inbox: Chan(Target), +out: Chan(Report), +settings: Settings) -> IO(Unit):
+def start_workers(jobs: Nat, +total: Nat, +inbox: Chan(Ticket), +out: Chan(Outcome), +settings: Settings) -> IO(Unit):
   match jobs:
     case 0n:
       IO.pure(Unit, Unit{})
@@ -283,31 +311,12 @@ def start_workers(jobs: Nat, +total: Nat, +inbox: Chan(Target), +out: Chan(Repor
         IO.spawn(Unit, worker(total, inbox, out, settings))
         start_workers(left, total, inbox, out, settings)
 
-def enqueue(files: List<&2, Target>, +inbox: Chan(Target)) -> IO(Unit):
-  match files:
-    case Nil{}:
-      Chan.close(Target, inbox)
-    case Con{target, rest}:
-      do IO<Unit>:
-        _ : Result<&1, &1, Target, Unit> <- Chan.send(Target, inbox, target)
-        enqueue(rest, inbox)
-
-def report_failed(report: Report) -> Bool:
-  match report:
-    case Report{_, failed}:
-      failed
-
-def show_report(report: Report) -> IO(Unit):
-  match report:
-    case Report{+message, _}:
-      log_nonempty(message, String.is_empty(message))
-
-def ensure_report(item: Maybe<&1, Report>) -> IO(Report):
+def ensure_outcome(item: Maybe<&1, Outcome>) -> IO(Outcome):
   match item:
     case None{}:
-      IO.die(Report, 1, "Result queue closed before all files completed.")
+      IO.die(Outcome, 1, "Result queue closed before all files completed.")
     case Some{value}:
-      IO.pure(Report, value)
+      IO.pure(Outcome, value)
 
 def render_progress(done: Nat, total: Nat, started: Nat) -> IO(Unit):
   do IO<Unit>:
@@ -321,19 +330,224 @@ def finish(failed: Bool) -> IO(Unit):
     case True{}:
       IO.exit(1)
 
-def report_loop(left: Nat, +done: Nat, +total: Nat, +started: Nat, +out: Chan(Report), +failed: Bool) -> IO(Unit):
-  match left:
-    case 0n:
-      do IO<Unit>:
-        Chan.close(Report, out)
-        finish(failed)
-    case 1n+rest:
-      do IO<Unit>:
-        item : Maybe<&1, Report> <- Chan.recv(Report, out)
-        +report : Report <- ensure_report(item)
-        show_report(report)
+def meter_price(meter: Meter) -> Cost.Price:
+  match meter:
+    case Meter{price, _, _, _, _, _}:
+      price
+
+def meter_budget(meter: Meter) -> U32:
+  match meter:
+    case Meter{_, budget, _, _, _, _}:
+      budget
+
+def stamp_part(parts: List<&2, String>) -> String:
+  match parts:
+    case Con{_, Con{_, Con{size, _}}}:
+      size
+    case _:
+      ""
+
+# The stamp is device:inode:size:seconds:nanoseconds, so the size is the third part.
+def stamp_size(stamp: String) -> U32:
+  Cost.tokens(stamp_part(String.split(stamp, ':')))
+
+def choose_kind(docling: Bool, +ext: String) -> Core.FileKind:
+  match docling:
+    case True{}:
+      Core.TextFile{}
+    case False{}:
+      Core.classify(ext)
+
+def cost_kind(+path: String) -> Core.FileKind:
+  +ext = Files.path.extension(path)
+  choose_kind(Core.docling_extension(ext), ext)
+
+# An unsupported file is never sent, so nothing is held back for it.
+def reserve_kind(kind: Core.FileKind, meter: Meter, size: U32) -> U32:
+  match kind:
+    case Core.Unsupported{}:
+      0
+    case _:
+      match meter:
+        case Meter{price, _, frames, extra, limit, _}:
+          Cost.reservation(price, kind, size, frames, extra, limit)
+
+def reserve(+meter: Meter, target: Target) -> U32:
+  match target:
+    case Target{path, _, stamp}:
+      reserve_kind(cost_kind(path), meter, stamp_size(stamp))
+
+def typical_kind(kind: Core.FileKind, meter: Meter, size: U32) -> U32:
+  match kind:
+    case Core.Unsupported{}:
+      0
+    case _:
+      match meter:
+        case Meter{price, _, frames, extra, _, _}:
+          Cost.typical(price, kind, size, frames, extra)
+
+def typical_of(+meter: Meter, target: Target) -> U32:
+  match target:
+    case Target{path, _, stamp}:
+      typical_kind(cost_kind(path), meter, stamp_size(stamp))
+
+def sum_reserved(files: List<&2, Target>, +meter: Meter, +acc: U32) -> U32:
+  match files:
+    case Nil{}:
+      acc
+    case Con{target, rest}:
+      sum_reserved(rest, meter, Cost.sat_add(acc, reserve(meter, target)))
+
+def sum_typical(files: List<&2, Target>, +meter: Meter, +acc: U32) -> U32:
+  match files:
+    case Nil{}:
+      acc
+    case Con{target, rest}:
+      sum_typical(rest, meter, Cost.sat_add(acc, typical_of(meter, target)))
+
+def budget_note(+budget: U32) -> String:
+  Core.choose_match(U32.is_eq(budget, Cost.most()), "", " (budget " ++ Cost.show(budget) ++ ")")
+
+# "At most" is a real limit only with --budget, which caps every answer's length.
+def most_note(+budget: U32, +files: List<&2, Target>, +meter: Meter) -> String:
+  Core.choose_match(U32.is_eq(budget, Cost.most()), "", ", at most " ++ Cost.show(sum_reserved(files, meter, 0)) ++ budget_note(budget))
+
+def count_files(+n: Nat) -> String:
+  Nat.show(n) ++ Core.choose_match(Nat.is_eq(n, 1n), " file", " files")
+
+def show_estimate(shown: Bool, +files: List<&2, Target>, +meter: Meter) -> IO(Unit):
+  match shown:
+    case False{}:
+      IO.pure(Unit, Unit{})
+    case True{}:
+      IO.print("Estimate: " ++ count_files(List.length(&2, Target, files)) ++ ", about " ++ Cost.show(sum_typical(files, meter, 0)) ++
+        most_note(meter_budget(meter), files, meter))
+
+def meter_shown(meter: Meter) -> Bool:
+  match meter:
+    case Meter{_, _, _, _, _, shown}:
+      shown
+
+def skipped_note(+skipped: Nat) -> String:
+  Core.choose_match(Nat.is_le(skipped, 0n), "", " Skipped " ++ count_files(skipped) ++ " to stay within the budget.")
+
+def show_spent(shown: Bool, ledger: Cost.Ledger, +budget: U32, +skipped: Nat) -> IO(Unit):
+  match shown:
+    case False{}:
+      IO.pure(Unit, Unit{})
+    case True{}:
+      IO.print("Spent: about " ++ Cost.show(Cost.spent(ledger)) ++ budget_note(budget) ++ "." ++ skipped_note(skipped))
+
+def settled(report: Report, +held: U32, state: Dispatch, +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match report state:
+    case Report{+message, bad, +usage} Dispatch{files, running, ledger, +done, failed, skipped, over}:
+      +actual = Cost.actual(usage, meter_price(meter), held)
+      do IO<Dispatch>:
+        log_nonempty(message, String.is_empty(message))
         render_progress(1n+done, total, started)
-        report_loop(rest, 1n+done, total, started, out, failed || report_failed(report))
+        return Dispatch{files, Nat.sub(running, 1n), Cost.settle(ledger, held, actual), 1n+done, failed || bad, skipped,
+          over || U32.is_lt(held, actual)}
+
+def settle_outcome(outcome: Outcome, state: Dispatch, +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match outcome:
+    case Outcome{report, held}:
+      settled(report, held, state, meter, total, started)
+
+def receive(state: Dispatch, +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  do IO<Dispatch>:
+    item : Maybe<&1, Outcome> <- Chan.recv(Outcome, out)
+    outcome : Outcome <- ensure_outcome(item)
+    settle_outcome(outcome, state, meter, total, started)
+
+def skip_file(target: Target, rest: List<&2, Target>, running: Nat, ledger: Cost.Ledger, +done: Nat, failed: Bool, +skipped: Nat,
+  over: Bool, total: Nat, started: Nat) -> IO(Dispatch):
+  match target:
+    case Target{_, shown, _}:
+      do IO<Dispatch>:
+        IO.print("⏸ Skipped to stay within the budget: " ++ shown)
+        render_progress(1n+done, total, started)
+        return Dispatch{rest, running, ledger, 1n+done, failed, 1n+skipped, over}
+
+def send_ticket(target: Target, +held: U32, rest: List<&2, Target>, +running: Nat, ledger: Cost.Ledger, done: Nat, failed: Bool,
+  skipped: Nat, over: Bool, +inbox: Chan(Ticket)) -> IO(Dispatch):
+  do IO<Dispatch>:
+    _ : Result<&1, &1, Ticket, Unit> <- Chan.send(Ticket, inbox, Ticket{target, held})
+    return Dispatch{rest, 1n+running, ledger, done, failed, skipped, over}
+
+def admitted(admit: Cost.Admit, target: Target, +held: U32, rest: List<&2, Target>, +running: Nat, +ledger: Cost.Ledger, done: Nat,
+  failed: Bool, skipped: Nat, over: Bool, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match admit:
+    case Cost.Go{next}:
+      send_ticket(target, held, rest, running, next, done, failed, skipped, over, inbox)
+    case Cost.Hold{}:
+      receive(Dispatch{target <> rest, running, ledger, done, failed, skipped, over}, out, meter, total, started)
+    case Cost.Drop{}:
+      skip_file(target, rest, running, ledger, done, failed, skipped, over, total, started)
+
+def offer(+target: Target, rest: List<&2, Target>, +running: Nat, +ledger: Cost.Ledger, done: Nat, failed: Bool, skipped: Nat, over: Bool,
+  +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  +held = reserve(meter, target)
+  admitted(Cost.admit(ledger, held, meter_budget(meter)), target, held, rest, running, ledger, done, failed, skipped, over,
+    inbox, out, meter, total, started)
+
+# No slot is free, or a request cost more than was held for it: wait for one to finish,
+# and once nothing is running, skip what is left.
+def blocked(idle: Bool, target: Target, rest: List<&2, Target>, running: Nat, ledger: Cost.Ledger, done: Nat, failed: Bool, skipped: Nat,
+  over: Bool, +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match idle:
+    case True{}:
+      skip_file(target, rest, running, ledger, done, failed, skipped, over, total, started)
+    case False{}:
+      receive(Dispatch{target <> rest, running, ledger, done, failed, skipped, over}, out, meter, total, started)
+
+def next_file(free: Bool, +target: Target, rest: List<&2, Target>, +running: Nat, +ledger: Cost.Ledger, done: Nat, failed: Bool,
+  skipped: Nat, over: Bool, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match free:
+    case True{}:
+      offer(target, rest, running, ledger, done, failed, skipped, over, inbox, out, meter, total, started)
+    case False{}:
+      blocked(Nat.is_le(running, 0n), target, rest, running, ledger, done, failed, skipped, over, out, meter, total, started)
+
+def drain(idle: Bool, state: Dispatch, +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match idle:
+    case True{}:
+      IO.pure(Dispatch, state)
+    case False{}:
+      receive(state, out, meter, total, started)
+
+def on_files(files: List<&2, Target>, free: Bool, +running: Nat, +ledger: Cost.Ledger, done: Nat, failed: Bool, skipped: Nat, over: Bool,
+  +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match files:
+    case Nil{}:
+      drain(Nat.is_le(running, 0n), Dispatch{[], running, ledger, done, failed, skipped, over}, out, meter, total, started)
+    case Con{target, rest}:
+      next_file(free, target, rest, running, ledger, done, failed, skipped, over, inbox, out, meter, total, started)
+
+def step(state: Dispatch, +slots: Nat, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter, total: Nat, started: Nat) -> IO(Dispatch):
+  match state:
+    case Dispatch{files, +running, ledger, done, failed, skipped, +over}:
+      on_files(files, Nat.is_lt(running, slots) && Bool.not(over), running, ledger, done, failed, skipped, over,
+        inbox, out, meter, total, started)
+
+# Every step sends, skips or settles one file, so two steps per file are enough.
+def drive(fuel: Nat, state: Dispatch, +slots: Nat, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter, +total: Nat,
+  +started: Nat) -> IO(Dispatch):
+  match fuel:
+    case 0n:
+      IO.pure(Dispatch, state)
+    case 1n+left:
+      do IO<Dispatch>:
+        next : Dispatch <- step(state, slots, inbox, out, meter, total, started)
+        drive(left, next, slots, inbox, out, meter, total, started)
+
+def wrap_up(state: Dispatch, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter) -> IO(Unit):
+  match state:
+    case Dispatch{_, _, ledger, _, failed, skipped, _}:
+      do IO<Unit>:
+        Chan.close(Ticket, inbox)
+        Chan.close(Outcome, out)
+        show_spent(meter_shown(meter), ledger, meter_budget(meter), skipped)
+        finish(failed)
 
 def announce_journal(result: Host.Reply) -> IO(Unit):
   match result:
@@ -344,7 +558,7 @@ def announce_journal(result: Host.Reply) -> IO(Unit):
         IO.print("Run ID: " ++ id)
         IO.print("Undo this run: ai-renamer --rollback " ++ id)
 
-def start_scan(scan: Scan, +settings: Settings, jobs: Nat) -> IO(Unit):
+def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Unit):
   match scan:
     case Scan{+files, dirs, +warnings}:
       +total = List.length(&2, Target, files)
@@ -354,13 +568,16 @@ def start_scan(scan: Scan, +settings: Settings, jobs: Nat) -> IO(Unit):
         announce_journal(journal)
         log_all(dirs, "Processing directory: ")
         log_all(warnings, "🟡 Directory error: ")
+        show_estimate(meter_shown(meter), files, meter)
         +started : Nat <- Time.mono.ms()
         render_progress(0n, total, started)
-        +inbox : Chan(Target) <- Chan.new(Target, U32.from_nat(workers))
-        +out : Chan(Report) <- Chan.new(Report, U32.from_nat(workers))
-        IO.spawn(Unit, enqueue(files, inbox))
+        +inbox : Chan(Ticket) <- Chan.new(Ticket, U32.from_nat(workers))
+        +out : Chan(Outcome) <- Chan.new(Outcome, U32.from_nat(workers))
         start_workers(workers, total, inbox, out, settings)
-        report_loop(total, 0n, total, started, out, Bool.not(List.is_empty(&2, String, warnings)))
+        last : Dispatch <- drive(Nat.add(2n, Nat.mul(2n, total)),
+          Dispatch{files, 0n, Cost.Ledger{0, 0}, 0n, Bool.not(List.is_empty(&2, String, warnings)), 0n, False{}},
+          workers, inbox, out, meter, total, started)
+        wrap_up(last, inbox, out, meter)
 
 def reply_hit(reply: Host.Reply) -> Bool:
   match reply:
@@ -411,31 +628,102 @@ def pick_scan(scan: Scan, +patterns: List<&2, String>) -> IO(Scan):
         kept : List<&2, Target> <- pick_files(files, patterns, Pattern.regexes(patterns), [])
         return Scan{kept, dirs, warnings}
 
-def on_scan(result: Host.Reply, +settings: Settings, patterns: List<&2, String>, jobs: Nat) -> IO(Unit):
+def on_scan(result: Host.Reply, +settings: Settings, +meter: Meter, patterns: List<&2, String>, jobs: Nat) -> IO(Unit):
   match result:
     case Host.Error{message}:
       IO.die(Unit, 1, message)
     case Host.Output{content}:
       do IO<Unit>:
         scan : Scan <- pick_scan(read_records(Host.unpack(content), [], [], []), patterns)
-        start_scan(scan, settings, jobs)
+        start_scan(scan, settings, meter, jobs)
 
-def run(path: String, +settings: Settings) -> IO(Unit):
+# Prices are checked in check_cost before the run starts, so here a bad one cannot occur.
+def money(found: Maybe<&2, U32>, +fallback: U32) -> U32:
+  match found:
+    case Some{value}:
+      value
+    case None{}:
+      fallback
+
+def catalog_part(parts: List<&2, String>, +n: Nat) -> String:
+  match parts:
+    case Nil{}:
+      ""
+    case Con{part, rest}:
+      match n:
+        case 0n:
+          part
+        case 1n+left:
+          catalog_part(rest, left)
+
+def make_meter(+price: Cost.Price, +fields: List<&2, String>, frames: Nat, +custom: String, +shown: Bool) -> Meter:
+  Meter{price, money(Cost.budget(Options.get(fields, "budget")), Cost.most()), U32.from_nat(frames),
+    U32.from_nat(String.length(custom)), Cost.tokens(Core.or_default(Options.get(fields, "max-output"), "2048")), shown}
+
+def catalog_prices(input: Maybe<&2, U32>, output: Maybe<&2, U32>, +source: String, +id: String, +fields: List<&2, String>, frames: Nat, +custom: String) -> IO(Meter):
+  match input output:
+    case Some{+low} Some{+high}:
+      do IO<Meter>:
+        IO.print("Prices: " ++ Cost.show(U32.mul(low, 1000)) ++ " in, " ++ Cost.show(U32.mul(high, 1000)) ++
+          " out per million tokens (" ++ source ++ " on models.dev)")
+        return make_meter(Cost.Price{low, high}, fields, frames, custom, True{})
+    case _ _:
+      IO.die(Meter, 1, "Cannot use the catalog's prices for " ++ id ++ ": they are above $1000 per million tokens.")
+
+def catalog_meter(reply: Host.Reply, +id: String, +fields: List<&2, String>, frames: Nat, +custom: String) -> IO(Meter):
+  match reply:
+    case Host.Error{message}:
+      IO.die(Meter, 1, "Cannot read prices for " ++ id ++ ": " ++ message)
+    case Host.Output{text}:
+      +parts = String.split(text, '\0')
+      catalog_prices(Cost.price(catalog_part(parts, 1n)), Cost.price(catalog_part(parts, 2n)), catalog_part(parts, 0n),
+        id, fields, frames, custom)
+
+def local_provider(+provider: String) -> Bool:
+  Core.one_of(["ollama", "lm-studio", "local"], provider)
+
+# No price was given: a model on this computer costs nothing, and --budget needs a price for anything else.
+def free_meter(free: Bool, +budgeted: Bool, +fields: List<&2, String>, frames: Nat, +custom: String) -> IO(Meter):
+  match free budgeted:
+    case False{} True{}:
+      IO.die(Meter, 1, "--budget needs a price: add --price PROVIDER/MODEL from models.dev, or --price-in and --price-out.")
+    case _ _:
+      IO.pure(Meter, make_meter(Cost.Price{0, 0}, fields, frames, custom, False{}))
+
+def catalog_or_free(none: Bool, +id: String, +provider: String, +fields: List<&2, String>, frames: Nat, +custom: String) -> IO(Meter):
+  match none:
+    case True{}:
+      free_meter(local_provider(provider), Bool.not(String.is_empty(Options.get(fields, "budget"))), fields, frames, custom)
+    case False{}:
+      do IO<Meter>:
+        reply : Host.Reply <- Host.price("", id)
+        catalog_meter(reply, id, fields, frames, custom)
+
+def price_meter(manual: Bool, +provider: String, +fields: List<&2, String>, frames: Nat, +custom: String) -> IO(Meter):
+  match manual:
+    case True{}:
+      IO.pure(Meter, make_meter(Cost.Price{money(Cost.price(Options.get(fields, "price-in")), 0), money(Cost.price(Options.get(fields, "price-out")), 0)},
+        fields, frames, custom, True{}))
+    case False{}:
+      catalog_or_free(String.is_empty(Options.get(fields, "price")), Options.get(fields, "price"), provider, fields, frames, custom)
+
+def run(path: String, +fields: List<&2, String>, +settings: Settings) -> IO(Unit):
   match settings:
-    case Config{+provider, +base, _, +model, _, _, _, _, +recursive, _, +jobs, +patterns, +template, _}:
+    case Config{+provider, +base, _, +model, +frames, _, _, _, +recursive, +custom, +jobs, +patterns, +template, _, _}:
       do IO<Unit>:
         IO.print("Provider: " ++ provider ++ "  Model: " ++ model ++ "  Endpoint: " ++ base ++ "  Jobs: " ++ Nat.show(jobs))
         log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))
         log_nonempty("Template: " ++ template, String.is_empty(template))
+        meter : Meter <- price_meter(Bool.not(String.is_empty(Options.get(fields, "price-in"))), provider, fields, frames, custom)
         scanned : Host.Reply <- Host.scan(path, recursive)
-        on_scan(scanned, settings, patterns, jobs)
+        on_scan(scanned, settings, meter, patterns, jobs)
 
-def on_model(model: String, path: String, fields: List<&2, String>, provider: String) -> IO(Unit):
+def on_model(model: String, path: String, +fields: List<&2, String>, provider: String) -> IO(Unit):
   match model:
     case SNil{}:
       IO.die(Unit, 1, "No suitable model found.")
     case SCon{head, tail}:
-      run(path, assemble(fields, provider, SCon{head, tail}))
+      run(path, fields, assemble(fields, provider, SCon{head, tail}))
 
 def on_models(result: Host.Reply, path: String, fields: List<&2, String>, provider: String) -> IO(Unit):
   match result:
@@ -545,6 +833,43 @@ def check_template(+template: String, +format: String) -> IO(Unit):
   +used = Core.or_default(format, "YYYY-MM-DD")
   die_with(format_error(Template.date_format_ok(used), used, template_error(String.is_empty(template), Template.check(template))))
 
+def error_if(bad: Bool, +message: String, later: Maybe<&2, String>) -> Maybe<&2, String>:
+  match bad:
+    case True{}:
+      Some{message}
+    case False{}:
+      later
+
+def bad_money(+text: String, found: Maybe<&2, U32>) -> Bool:
+  match found:
+    case Some{_}:
+      False{}
+    case None{}:
+      Bool.not(String.is_empty(text))
+
+def differ(a: Bool, b: Bool) -> Bool:
+  match a b:
+    case True{} False{}:
+      True{}
+    case False{} True{}:
+      True{}
+    case _ _:
+      False{}
+
+def bad_count(+text: String) -> Bool:
+  Bool.not(String.is_empty(text)) && Bool.not(Cost.all_digits(text) && Cost.any_nonzero(text) && Nat.is_le(String.length(text), 6n))
+
+# Prices, a budget or a length limit that cannot be read stop the run before it starts.
+def check_cost(+run: List<&2, String>) -> IO(Unit):
+  +price_in = Options.get(run, "price-in")
+  +price_out = Options.get(run, "price-out")
+  +budget = Options.get(run, "budget")
+  die_with(error_if(bad_money(price_in, Cost.price(price_in)), "--price-in takes US dollars per million tokens, like 0.15",
+    error_if(bad_money(price_out, Cost.price(price_out)), "--price-out takes US dollars per million tokens, like 0.60",
+      error_if(differ(String.is_empty(price_in), String.is_empty(price_out)), "Give --price-in and --price-out together.",
+        error_if(bad_money(budget, Cost.budget(budget)), "--budget takes US dollars, like 0.50, up to 4000",
+          error_if(bad_count(Options.get(run, "max-output")), "--max-output takes a whole number of tokens, like 2048", None{}))))))
+
 def start(args: Options.Parsed) -> IO(Unit):
   match args:
     case Options.Rollback{id}:
@@ -561,6 +886,7 @@ def start(args: Options.Parsed) -> IO(Unit):
       do IO<Unit>:
         check_regexes(Pattern.regexes(Options.get_all(run, "pattern")))
         check_template(Options.get(run, "template"), Options.get(run, "date-format"))
+        check_cost(run)
         config : Host.Reply <- Prefs.load(settings)
         on_config(config, path, run)
 
