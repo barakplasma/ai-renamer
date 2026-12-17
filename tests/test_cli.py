@@ -365,6 +365,34 @@ class Renamer(unittest.TestCase):
         self.assertEqual(renamed.read_text(), "modified")
         self.assertFalse(original.exists())
 
+    def test_rollback_removes_new_name_after_interrupted_link_move(self):
+        original = self.files / "original.txt"
+        original.write_text("original")
+        inode = original.stat().st_ino
+        with model("new name") as (url, _, _, _):
+            output = self.run_cli(original, "-u", url, "-m", "mock")
+        run = re.search(r"Run ID: (\S+)", output).group(1)
+        renamed = self.files / "new-name.txt"
+        # Re-create the disk state after link() and before unlink().
+        os.link(renamed, original)
+        self.assertIn("restored 1 file(s)", self.run_cli("--rollback", run))
+        self.assertEqual(list(self.files.iterdir()), [original])
+        self.assertEqual(original.stat().st_ino, inode)
+        self.assertEqual(original.read_text(), "original")
+        self.assertIn("restored 0 file(s)", self.run_cli("--rollback", run))
+
+    def test_rollback_keeps_both_names_when_original_is_an_identical_copy(self):
+        original = self.files / "original.txt"
+        original.write_text("original")
+        with model("new name") as (url, _, _, _):
+            output = self.run_cli(original, "-u", url, "-m", "mock")
+        run = re.search(r"Run ID: (\S+)", output).group(1)
+        renamed = self.files / "new-name.txt"
+        shutil.copy2(renamed, original)
+        self.run_cli("--rollback", run, ok=False)
+        self.assertEqual(original.read_text(), "original")
+        self.assertEqual(renamed.read_text(), "original")
+
     def test_failed_journal_prevents_renames(self):
         bad_state = Path(self.env["XDG_STATE_HOME"])
         bad_state.write_text("this is a file")

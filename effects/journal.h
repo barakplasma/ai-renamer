@@ -218,6 +218,15 @@ static const char *ar_undo(ARMove m, const char *policy, size_t *restored) {
       else if (fsync(dir) != 0) message = "restore journaled; directory sync failed";
       else if (!ar_is_same(dir, m.from, m.stamp)) message = "restore journaled; destination identity or metadata changed";
       else ++*restored;
+    } else if (decision == 'u' && from == 1 && to == 1) {
+      /* An interrupted link+unlink move. Never remove the file's last name. */
+      struct stat both;
+      if (fstatat(dir, m.to, &both, AT_SYMLINK_NOFOLLOW) != 0 || both.st_nlink < 2 ||
+          !ar_is_same(dir, m.from, m.stamp) || !ar_is_same(dir, m.to, m.stamp))
+        message = "original name is occupied or renamed file was changed or removed";
+      else if (unlinkat(dir, m.to, 0) != 0) message = "could not remove the new name";
+      else if (fsync(dir) != 0) message = "new name removed; directory sync failed";
+      else ++*restored;
     } else if (decision != 's' || from != 1 || to == 1) {
       message = "original name is occupied or renamed file was changed or removed";
     }

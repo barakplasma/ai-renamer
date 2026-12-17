@@ -8,6 +8,7 @@ type PathState is Data:
 type Decision is Data:
   Restore{}
   Skip{}
+  Unlink{}
   Conflict{}
 
 def decide(original: PathState, renamed: PathState) -> Decision:
@@ -18,6 +19,8 @@ def decide(original: PathState, renamed: PathState) -> Decision:
       Skip{}
     case Matching{} Different{}:
       Skip{}
+    case Matching{} Matching{}:
+      Unlink{}
     case _ _:
       Conflict{}
 
@@ -27,6 +30,8 @@ def code(decision: Decision) -> String:
       "r"
     case Skip{}:
       "s"
+    case Unlink{}:
+      "u"
     case Conflict{}:
       "c"
 

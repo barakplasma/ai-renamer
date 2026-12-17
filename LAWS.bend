@@ -49,8 +49,9 @@ law rollback_when_original_already_restored:
 law rollback_leaves_reused_destination_alone:
   {Rollback.decide(Rollback.Matching{}, Rollback.Different{}) == Rollback.Skip{} : Rollback.Decision}
 
-law rollback_detects_duplicate_identity:
-  {Rollback.decide(Rollback.Matching{}, Rollback.Matching{}) == Rollback.Conflict{} : Rollback.Decision}
+# Both names on one file: a link+unlink move was interrupted between its two steps.
+law rollback_unlinks_new_name_of_interrupted_move:
+  {Rollback.decide(Rollback.Matching{}, Rollback.Matching{}) == Rollback.Unlink{} : Rollback.Decision}
 
 law rollback_detects_two_missing_paths:
   {Rollback.decide(Rollback.Missing{}, Rollback.Missing{}) == Rollback.Conflict{} : Rollback.Decision}
@@ -59,7 +60,7 @@ law rollback_does_not_move_replacement_file:
   {Rollback.decide(Rollback.Missing{}, Rollback.Different{}) == Rollback.Conflict{} : Rollback.Decision}
 
 law rollback_policy_matches_host_order:
-  {Rollback.policy() == "crcscsccc" : String}
+  {Rollback.policy() == "crcsusccc" : String}
 
 law slash_cannot_enter_a_word:
   {Core.word_char('/') == False{} : Bool}
