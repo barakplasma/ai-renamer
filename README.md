@@ -162,10 +162,24 @@ All direct imports are pinned by content hash. The first source build may fetch 
 ai-renamer /path --provider=ollama --model=llava:latest --jobs=32
 ai-renamer /path --provider=lm-studio --base-url=http://127.0.0.1:1234
 ai-renamer /path --provider=openai --api-key="$OPENAI_API_KEY" --model=gpt-4o
+ai-renamer /path --provider=openrouter
+ai-renamer /path --provider=google --model=gemini-2.5-flash
+ai-renamer /path --provider=doubleword --model=Qwen/Qwen3-VL-30B-A3B-Instruct-FP8
 ai-renamer /path --include-subdirectories=true --case=snakeCase
 ai-renamer --list-runs
 ai-renamer --rollback RUN_ID
 ```
+
+### Cloud providers
+
+| `--provider` | Address | Key from | Model without `--model` |
+| --- | --- | --- | --- |
+| `openai` | `https://api.openai.com` | `OPENAI_API_KEY` | `gpt-4o` |
+| `openrouter` | `https://openrouter.ai/api` | `OPENROUTER_API_KEY` | newest `google/gemini-N-flash` it lists |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` | newest `gemini-N-flash` it lists |
+| `doubleword` | `https://api.doubleword.ai/v1` | `DOUBLEWORD_API_KEY` | first image-reading family it lists |
+
+`--api-key` or a saved key wins over the environment, and a key read from the environment is never written to `~/ai-renamer.json`. `--base-url` replaces the address; one that already ends in a version, like `/v1` or `/v1beta/openai`, is used as it is.
 
 Existing settings in `~/ai-renamer.json` carry over. The worker pool defaults to 16 concurrent jobs and supports 1–64. Files stay in the same directory. Concurrent files with identical suggestions can get numeric suffixes in completion order.
 

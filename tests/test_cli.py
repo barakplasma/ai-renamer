@@ -73,7 +73,7 @@ class ModelServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision", usage=None):
+def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision", usage=None, models=None):
     requests = []
     hits = Counter()
     active = peak = 0
@@ -96,8 +96,8 @@ def model(answer="Quarterly Report", delay=0, *, model_id="lm-vision", usage=Non
             hits[self.path] += 1
             if self.path == "/api/tags":
                 self.send({"models": [{"name": "mistral"}, {"name": "llava:latest"}]})
-            elif self.path == "/v1/models":
-                self.send({"data": [{"id": model_id}]})
+            elif self.path.endswith("/models"):
+                self.send({"data": [{"id": name} for name in (models or [model_id])]})
             else:
                 self.send({}, 404)
 
@@ -220,8 +220,9 @@ class Renamer(unittest.TestCase):
         self.env = {**os.environ, "HOME": str(self.home),
                     "XDG_STATE_HOME": str(self.root / "state")}
 
-        self.env.pop("DOCLING_SERVE_URL", None)
-        self.env.pop("DOCLING_SERVE_API_KEY", None)
+        for name in ("DOCLING_SERVE_URL", "DOCLING_SERVE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+                     "GEMINI_API_KEY", "GOOGLE_API_KEY", "DOUBLEWORD_API_KEY"):
+            self.env.pop(name, None)
 
     def run_cli(self, *args, ok=True):
         result = subprocess.run([BINARY, *args, "+RTS", "--threads", "2", "-RTS"],
@@ -315,6 +316,49 @@ class Renamer(unittest.TestCase):
             self.assertIsNone(requests[0][1])
         self.assertEqual(json.loads(saved.read_text())["defaultApiKey"], "cloud-test-key")
 
+
+    def test_openrouter_preset_reads_its_key_and_picks_the_newest_flash(self):
+        note = self.files / "note.txt"
+        note.write_text("Quarterly spreadsheet plan")
+        self.env["OPENROUTER_API_KEY"] = "router-key"
+        listed = ["meta-llama/llama-4", "google/gemini-2.5-flash", "google/gemini-3-flash",
+                  "google/gemini-3-flash-preview", "google/gemini-2.5-flash-lite"]
+        with model("router answer", models=listed) as (url, requests, hits, _):
+            self.run_cli(note, "--provider=openrouter", "--base-url=" + url + "/api")
+            self.assertEqual(hits["/api/v1/models"], 1)
+            path, auth, body = requests[0]
+            self.assertEqual((path, auth, body["model"]),
+                             ("/api/v1/chat/completions", "Bearer router-key", "google/gemini-3-flash"))
+        self.assertTrue((self.files / "router-answer.txt").exists())
+        self.assertNotIn("router-key", (self.home / "ai-renamer.json").read_text())
+
+    def test_google_preset_keeps_its_versioned_path(self):
+        note = self.files / "note.txt"
+        note.write_text("Quarterly spreadsheet plan")
+        self.env["GOOGLE_API_KEY"] = "google-key"
+        listed = ["models/gemini-2.5-flash", "models/gemini-3.1-flash", "models/gemini-3.1-pro"]
+        with model("google answer", models=listed) as (url, requests, hits, _):
+            self.run_cli(note, "--provider=google", "--base-url=" + url + "/v1beta/openai")
+            self.assertEqual(hits["/v1beta/openai/models"], 1)
+            path, auth, body = requests[0]
+            self.assertEqual((path, auth, body["model"]),
+                             ("/v1beta/openai/chat/completions", "Bearer google-key", "gemini-3.1-flash"))
+
+    def test_doubleword_preset_and_a_given_key_wins(self):
+        note = self.files / "note.txt"
+        note.write_text("Quarterly spreadsheet plan")
+        self.env["DOUBLEWORD_API_KEY"] = "env-key"
+        with model("doubleword answer") as (url, requests, _, _):
+            self.run_cli(note, "--provider=doubleword", "--base-url=" + url + "/v1", "--model=Qwen/Qwen3-VL-30B",
+                         "--api-key=given-key")
+            path, auth, body = requests[0]
+            self.assertEqual((path, auth, body["model"]), ("/v1/chat/completions", "Bearer given-key", "Qwen/Qwen3-VL-30B"))
+
+    def test_unknown_provider_lists_the_presets(self):
+        note = self.files / "note.txt"
+        note.write_text("text")
+        output = self.run_cli(note, "--provider=nope", ok=False)
+        self.assertIn("ollama, lm-studio, openai, openrouter, google, doubleword, local", output)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is unavailable")
     def test_short_video_sends_frames_and_cleans_up(self):

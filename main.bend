@@ -16,6 +16,7 @@ import ./Watch.bend as Watch
 import ./Retry.bend as Retry
 import ./Folder.bend as Folder
 import ./Photo.bend as Photo
+import ./Providers.bend as Providers
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
@@ -40,9 +41,7 @@ def with_usage(report: Report, +usage: String) -> Report:
       Report{message, failed, usage}
 
 def default_url(+provider: String) -> String:
-  Core.choose_match(String.eq(provider, "ollama"), "http://127.0.0.1:11434",
-    Core.choose_match(String.eq(provider, "lm-studio"), "http://127.0.0.1:1234",
-      Core.choose_match(String.eq(provider, "local"), "http://127.0.0.1:8080", "https://api.openai.com")))
+  Providers.url(provider)
 
 def bounded(number: Maybe<&2, Nat>, fallback: Nat, max: Nat) -> Nat:
   match number:
@@ -997,18 +996,18 @@ def run(path: String, +fields: List<&2, String>, +settings: Settings) -> IO(Unit
 def on_model(model: String, path: String, +fields: List<&2, String>, provider: String) -> IO(Unit):
   match model:
     case SNil{}:
-      IO.die(Unit, 1, "No suitable model found.")
+      IO.die(Unit, 1, "No suitable model found. Pick one with --model.")
     case SCon{head, tail}:
       run(path, fields, assemble(fields, provider, SCon{head, tail}))
 
-def on_models(result: Host.Reply, path: String, fields: List<&2, String>, provider: String) -> IO(Unit):
+def on_models(result: Host.Reply, path: String, fields: List<&2, String>, +provider: String) -> IO(Unit):
   match result:
     case Host.Error{message}:
       IO.die(Unit, 1, "Model discovery: " ++ message)
     case Host.Output{+models}:
       do IO<Unit>:
-        IO.print("Available models: " ++ String.join(Host.unpack(models), ", "))
-        on_model(Core.choose_model(Host.unpack(models)), path, fields, provider)
+        IO.print("Available models: " ++ Providers.shown(Host.unpack(models)))
+        on_model(Providers.choose(provider, Host.unpack(models)), path, fields, provider)
 
 def discover(is_openai: Bool, path: String, +fields: List<&2, String>, +provider: String) -> IO(Unit):
   match is_openai:
@@ -1032,10 +1031,56 @@ def validate(allowed: Bool, path: String, +fields: List<&2, String>, +provider: 
     case True{}:
       resolve(provider_setting(provider, fields, "defaultModel"), path, fields, provider)
     case False{}:
-      IO.die(Unit, 1, "Supported providers are ollama, lm-studio, openai, and local.")
+      IO.die(Unit, 1, "Supported providers are " ++ String.join(Providers.names(), ", ") ++ ".")
 
-def select_provider(path: String, fields: List<&2, String>, +provider: String) -> IO(Unit):
-  validate(Core.one_of(["ollama", "lm-studio", "openai", "local"], provider), path, fields, provider)
+def env_text(found: Result<&1, &1, U32 & String, String>) -> String:
+  match found:
+    case Done{value}:
+      String.trim(value)
+    case Fail{_}:
+      ""
+
+# The values of the environment variables that may hold a provider's key.
+def env_keys(names: List<&2, String>) -> IO(List<&2, String>):
+  match names:
+    case Nil{}:
+      IO.pure(List<&2, String>, [])
+    case Con{name, rest}:
+      do IO<List<&2, String>>:
+        found : Result<&1, &1, U32 & String, String> <- IO.get_env(name)
+        others : List<&2, String> <- env_keys(rest)
+        return env_text(found) <> others
+
+def first_text(texts: List<&2, String>) -> String:
+  match texts:
+    case Nil{}:
+      ""
+    case Con{+text, rest}:
+      Core.or_default(text, first_text(rest))
+
+def keyed_fields(none: Bool, key: String, fields: List<&2, String>) -> List<&2, String>:
+  match none:
+    case True{}:
+      fields
+    case False{}:
+      "defaultApiKey" <> key <> fields
+
+def with_env_key(+key: String, fields: List<&2, String>) -> List<&2, String>:
+  keyed_fields(String.is_empty(key), key, fields)
+
+def with_key(saved: Bool, path: String, +fields: List<&2, String>, +provider: String) -> IO(Unit):
+  match saved:
+    case True{}:
+      validate(Core.one_of(Providers.names(), provider), path, fields, provider)
+    case False{}:
+      do IO<Unit>:
+        keys : List<&2, String> <- env_keys(String.split(Providers.key_names(provider), ' '))
+        validate(Core.one_of(Providers.names(), provider), path, with_env_key(first_text(keys), fields), provider)
+
+# A cloud provider's key comes from its environment variable, like OPENROUTER_API_KEY, when none is given or saved.
+def select_provider(path: String, +fields: List<&2, String>, +provider: String) -> IO(Unit):
+  with_key(Bool.not(String.is_empty(provider_setting(provider, fields, "defaultApiKey"))) || String.eq(provider, "local"),
+    path, fields, provider)
 
 def with_fields(path: String, +fields: List<&2, String>) -> IO(Unit):
   select_provider(path, fields, Core.or_default(Options.get(fields, "defaultProvider"), "ollama"))

@@ -5,21 +5,13 @@ import 0xec25e4adfb02e59e4b817801115988ee/bytes.bend as Bytes
 import 0xe0126415561194eca594bb57287bdd1d/encoding.bend as Encoding
 import ./Core.bend as Core
 import ./Host.bend as Host
+import ./Providers.bend as Providers
 import ./JsonData.bend as JsonData
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
-def trim_slashes(path: String) -> String:
-  match path:
-    case SCon{'/', rest}:
-      trim_slashes(rest)
-    case _:
-      path
-
 def endpoint(base: String, +route: String) -> String:
-  +trimmed = String.reverse(trim_slashes(String.reverse(base)))
-  trimmed ++ Core.choose_match(
-    String.ends_with(trimmed, "/v1") && String.starts_with(route, "/v1/"), String.drop(route, 3n), route)
+  Providers.endpoint(base, route)
 
 def response_error(status: String, body: Value.Json) -> Host.Reply:
   +detail = Json.get(body, "error")
