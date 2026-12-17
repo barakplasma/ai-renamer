@@ -34,7 +34,7 @@ def classify_kind(+ext: String, image: Bool, video: Bool, pdf: Bool) -> FileKind
 
 def classify(raw: String) -> FileKind:
   +ext = String.to_lower(raw)
-  image video = one_of(["jpg", "jpeg", "png", "bmp", "tif", "tiff"], ext) one_of(["mp4", "avi", "mov", "wmv", "flv", "mkv", "webm"], ext)
+  image video = one_of(["jpg", "jpeg", "png", "bmp", "tif", "tiff", "gif", "webp", "avif", "heic", "heif"], ext) one_of(["mp4", "avi", "mov", "wmv", "flv", "mkv", "webm"], ext)
   classify_kind(ext, image, video, String.eq(ext, "pdf"))
 
 def choose_match(yes: Bool, value: String, fallback: String) -> String:

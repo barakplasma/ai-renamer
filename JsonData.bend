@@ -14,3 +14,6 @@ def parse_string(parsed: Maybe<&2, Value.Json>) -> String:
   match parsed:
     case Some{json}: string(json)
     case None{}: ""
+
+def number(value: Value.Json) -> String:
+  string_or_empty(Json.as_num(value))
