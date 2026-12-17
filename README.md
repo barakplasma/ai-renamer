@@ -134,7 +134,7 @@ Leave `DOCLING_SERVE_URL` unset to use local file extraction. A model endpoint i
 | File type | Behavior without Docling |
 | --- | --- |
 | Supported text and source files, including Markdown, HTML, and CSV | Reads the file directly and sends its text to the configured model. |
-| Supported images, including JPEG, PNG, BMP, and TIFF | Sends the image to a vision-capable model. |
+| Supported images: JPEG, PNG, BMP, TIFF, GIF, WebP, AVIF, HEIC and HEIF | Sends the image to a vision-capable model, with its date, camera and place (see [Photos](#photos)). |
 | Supported videos | Requires `ffmpeg` and `ffprobe` to extract frames for a vision-capable model. |
 | PDFs | Requires Poppler's `pdftotext` and a usable text layer. Image-only scans stay untouched unless OCR text is already embedded or Docling is configured. |
 | Word documents, Excel workbooks, PowerPoint presentations, and other Docling-only formats | Leave the files untouched and report that `DOCLING_SERVE_URL` is required. |
@@ -193,7 +193,7 @@ ai-renamer ~/Scans -t "{title} ({original})" --date-format DD.MM.YYYY
 ai-renamer ~/Downloads -t "{modified}_{original}"
 ```
 
-A template asks the model only for its fields and puts the name together itself. The model fills in `{title}`, `{date}`, `{company}`, `{person}`, `{amount}`, `{currency}`, `{number}` and `{type}`, and any field of your own such as `{author}` or `{invoice-total}`, which it looks for by its name. `{original}` is the old name, `{modified}` the day the file last changed and `{today}` today's date, so a template of only those needs no model at all. `{date}` falls back to `{modified}` when the model finds no date. Dates are written in `--date-format` (default `YYYY-MM-DD`), built from `YYYY`, `YY`, `MM` and `DD`.
+A template asks the model only for its fields and puts the name together itself. The model fills in `{title}`, `{date}`, `{company}`, `{person}`, `{amount}`, `{currency}`, `{number}` and `{type}`, and any field of your own such as `{author}` or `{invoice-total}`, which it looks for by its name. `{original}` is the old name, `{taken}` the day a photo was taken, `{modified}` the day the file last changed and `{today}` today's date, so a template of only those needs no model at all. `{date}` falls back to `{taken}`, then `{modified}`, when the model finds no date, and `{taken}` of a file that is not a photo is `{modified}`. Dates are written in `--date-format` (default `YYYY-MM-DD`), built from `YYYY`, `YY`, `MM` and `DD`.
 
 Text between two fields belongs to the field after it, so a field without a value takes it along: `{date}_{company}_{amount}` without a company gives `2024-03-09_12.50`. Brackets and signs right around a field go with it, so `{title} ({original})` without an original name gives just the title. Text fields follow `--case`, the title keeps the `--chars` limit, and values without letters such as `18.58` stay whole. Characters a filename cannot have are removed from every value. When no field has a value, the file is left alone. A template that cannot work, like `{YYMMDD}`, stops the run before any file is read. Templates are not saved to `~/ai-renamer.json`. The laws in `LAWS.bend` pin down these rules.
 
@@ -211,10 +211,22 @@ ai-renamer ~/Downloads --subfolders file-type --dry-run
 | Value | Folder |
 | --- | --- |
 | `file-type` | `images`, `videos`, `documents` (PDFs and what Docling reads) or `text` |
-| `date` | A year folder and a month folder, like `2026/12`: the date the model read for `{date}`, else the day the file last changed |
+| `date` | A year folder and a month folder, like `2026/12`: the date the model read for `{date}`, else the day a photo was taken, else the day the file last changed |
 | A field, like `company` | The model reads the field from each file, like the company of an invoice. Without `--template` it is asked for a title too, which becomes the name. A file without the field stays where it is |
 
 Folder names follow `--case`, and a value with a slash stays one folder. The folder is made in the file's own folder, so with `-s` each folder gets its own subfolders, and a file that is already in its folder stays there on the next run. The move is journaled like a rename: it never writes over a file, `--dry-run` and `--apply` work with it, and `--rollback` puts the files back where they were (the folders it made stay, empty). `--subfolders` is not saved to `~/ai-renamer.json`. The laws are in `LAWS.bend`, next to `Folder.bend`.
+
+## Photos
+
+```sh
+ai-renamer ~/Photos -s true --subfolders date
+ai-renamer ~/Photos -t "{taken}_{title}"
+ai-renamer ~/Photos --hide-location
+```
+
+GIF, WebP, AVIF, HEIC and HEIF are sent to the model as a JPEG of at most 2048 pixels a side, because many vision models read only JPEG and PNG. ai-renamer converts them with ImageMagick (`magick` or `convert`), then `sips` on macOS, then `ffmpeg`. AVIF, HEIC and HEIF need one of these; GIF and WebP go as they are when none is installed. Recent iPhone HEIC photos need ImageMagick or `sips`, because ffmpeg 6 cannot read them.
+
+The photo's EXIF goes in the prompt: when it was taken, the camera and lens, the artist, the description and the place, as latitude and longitude to four decimals, so the model can name the beach or the city. `--hide-location` leaves the place out, and takes it out of the image sent to the model as well. `{taken}` and `--subfolders date` use the day the photo was taken. Nothing is written to the photo. The laws are in `LAWS.bend`, next to `Photo.bend`.
 
 ## Estimate cost and set a budget
 

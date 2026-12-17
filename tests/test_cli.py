@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,51 @@ BINARY = ROOT / ".build/ai-renamer"
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR14AAAAASUVORK5CYII="
 )
+
+def tiff_ifd(entries, start):
+    """One big-endian TIFF directory at START, its long values right after it."""
+    head = len(entries) * 12 + 6
+    table, data = b"", b""
+    for tag, kind, count, value in sorted(entries):
+        if len(value) <= 4:
+            table += struct.pack(">HHI", tag, kind, count) + value.ljust(4, b"\0")
+        else:
+            table += struct.pack(">HHI", tag, kind, count) + struct.pack(">I", start + head + len(data))
+            data += value + b"\0" * (len(value) % 2)
+    return struct.pack(">H", len(entries)) + table + b"\0\0\0\0" + data
+
+
+def exif_jpeg(place=True):
+    """A JPEG start and an EXIF block: taken May 1 2024 with an iPhone 15, in Tel Aviv."""
+    def text(tag, value):
+        raw = value.encode() + b"\0"
+        return (tag, 2, len(raw), raw)
+
+    def degrees(d, m, s100):
+        return struct.pack(">6I", d, 1, m, 1, s100, 100)
+
+    gps = [text(1, "N"), (2, 5, 3, degrees(32, 5, 708)), text(3, "E"), (4, 5, 3, degrees(34, 46, 5448))]
+    exif = [text(0x9003, "2024:05:01 14:30:00")]
+    first = [text(0x010F, "Apple"), text(0x0110, "iPhone 15")]
+    size = len(tiff_ifd(first + [(0x8769, 4, 1, b"\0" * 4)] + ([(0x8825, 4, 1, b"\0" * 4)] if place else []), 8))
+    exif_at = 8 + size
+    exif_ifd = tiff_ifd(exif, exif_at)
+    gps_at = exif_at + len(exif_ifd)
+    pointers = [(0x8769, 4, 1, struct.pack(">I", exif_at))] + ([(0x8825, 4, 1, struct.pack(">I", gps_at))] if place else [])
+    tiff = b"MM\0*" + struct.pack(">I", 8) + tiff_ifd(first + pointers, 8) + exif_ifd + (tiff_ifd(gps, gps_at) if place else b"")
+    app1 = b"Exif\0\0" + tiff
+    return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9"
+
+
+def fake_converter(folder, name, output=b"\xff\xd8converted\xff\xd9"):
+    """A program on PATH that notes its arguments and prints OUTPUT."""
+    script = folder / name
+    folder.mkdir(exist_ok=True)
+    script.write_text("#!/bin/sh\n"
+                      f'printf "%s\\n" "$@" > "{folder}/{name}.args"\n'
+                      "printf '" + "".join(f"\\{b:03o}" for b in output) + "'\n")
+    script.chmod(0o755)
+    return folder
 
 
 class ModelServer(ThreadingHTTPServer):
@@ -885,6 +931,72 @@ class Renamer(unittest.TestCase):
         output = self.run_cli("--apply", "not-an-id", ok=False)
         self.assertIn("invalid plan ID", output)
 
+    def test_photo_details_go_in_the_prompt(self):
+        photo = self.files / "IMG_0001.jpg"
+        photo.write_bytes(exif_jpeg())
+        with model("Beach Sunset") as (url, calls, _, _):
+            self.run_cli(photo, "-u", url, "-m", "mock", "--subfolders", "date")
+            prompt = calls[0][2]["prompt"]
+            self.assertIn("Photo details:\nTaken: 2024-05-01 14:30\nCamera: Apple iPhone 15\n"
+                          "Place: latitude 32.0853, longitude 34.7818", prompt)
+            self.assertEqual(base64.b64decode(calls[0][2]["images"][0]), exif_jpeg())
+        # The folder is the day the photo was taken, not the day the file changed.
+        self.assertEqual((self.files / "2024/05/beach-sunset.jpg").read_bytes(), exif_jpeg())
+
+    def test_hide_location_leaves_the_place_out_of_prompt_and_image(self):
+        photo = self.files / "IMG_0002.JPG"
+        photo.write_bytes(exif_jpeg())
+        with model("Beach Sunset") as (url, calls, _, _):
+            self.run_cli(photo, "-u", url, "-m", "mock", "--hide-location")
+            prompt = calls[0][2]["prompt"]
+            self.assertIn("Taken: 2024-05-01 14:30", prompt)
+            self.assertNotIn("Place", prompt)
+            sent = base64.b64decode(calls[0][2]["images"][0])
+            self.assertEqual(len(sent), len(exif_jpeg()))
+            self.assertNotIn(struct.pack(">6I", 32, 1, 5, 1, 708, 100), sent)
+            self.assertIn(b"iPhone 15", sent)
+        self.assertEqual((self.files / "beach-sunset.jpg").read_bytes(), exif_jpeg())
+
+    def test_taken_in_a_template(self):
+        photo = self.files / "IMG_0003.jpg"
+        photo.write_bytes(exif_jpeg())
+        plain = self.files / "notes.txt"
+        plain.write_text("notes")
+        when = time.mktime((2023, 7, 4, 12, 0, 0, 0, 0, -1))
+        os.utime(plain, (when, when))
+        with model('{"title": "Beach"}') as (url, _, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--template", "{taken}_{title}", "--jobs", "1")
+        self.assertIn("to 2024-05-01_beach.jpg", output)
+        # A file that is not a photo uses the day it changed.
+        self.assertIn("to 2023-07-04_beach.txt", output)
+
+    def test_heic_and_avif_are_sent_as_jpeg(self):
+        bin_dir = fake_converter(self.root / "bin", "magick")
+        self.env["PATH"] = str(bin_dir)
+        heic = self.files / "IMG_0004.HEIC"
+        heic.write_bytes(b"\0\0\0\x18ftypheic" + b"\0" * 16)
+        with model("Mountain Lake") as (url, calls, _, _):
+            output = self.run_cli(heic, "-u", url, "-m", "mock")
+            self.assertEqual(base64.b64decode(calls[0][2]["images"][0]), b"\xff\xd8converted\xff\xd9")
+        self.assertIn("Renamed: IMG_0004.HEIC to mountain-lake.heic", output)
+        args = (bin_dir / "magick.args").read_text().split("\n")
+        self.assertEqual(args[0], f"heic:{heic}[0]")
+        self.assertIn("2048x2048>", args)
+
+    def test_photos_without_a_converter(self):
+        empty = self.root / "empty-bin"
+        empty.mkdir()
+        self.env["PATH"] = str(empty)
+        (self.files / "a.gif").write_bytes(b"GIF89a" + b"\0" * 10)
+        (self.files / "b.avif").write_bytes(b"\0\0\0\x18ftypavif" + b"\0" * 16)
+        with model("Cat Picture") as (url, calls, _, _):
+            output = self.run_cli(self.files / "a.gif", "-u", url, "-m", "mock")
+            self.assertEqual(base64.b64decode(calls[0][2]["images"][0]), b"GIF89a" + b"\0" * 10)
+            self.assertIn("Renamed: a.gif to cat-picture.gif", output)
+            output = self.run_cli(self.files / "b.avif", "-u", url, "-m", "mock", ok=False)
+            self.assertIn("install ImageMagick", output)
+            self.assertEqual(len(calls), 1)
+        self.assertTrue((self.files / "b.avif").exists())
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and a C compiler")
 class RenamerWithoutRenameNoreplace(Renamer):

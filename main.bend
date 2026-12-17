@@ -15,13 +15,14 @@ import ./Plan.bend as Plan
 import ./Watch.bend as Watch
 import ./Retry.bend as Retry
 import ./Folder.bend as Folder
+import ./Photo.bend as Photo
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
 type Settings is Data:
   Config{provider: String, base: String, key: String, model: String, frames: Nat, style: String,
     chars: Nat, language: String, recursive: String, custom: String, jobs: Nat, patterns: List<&2, String>,
-    template: String, date_format: String, limit: String, dry: Bool, subfolders: String}
+    template: String, date_format: String, limit: String, dry: Bool, subfolders: String, place: Bool}
 
 type Target is Data:
   Target{path: String, shown: String, stamp: String}
@@ -68,7 +69,7 @@ def assemble(+fields: List<&2, String>, +provider: String, model: String) -> Set
     Options.get(fields, "defaultCustomPrompt"), setting_number(Options.get(fields, "defaultJobs"), 16n, 64n),
     Options.get_all(fields, "pattern"), Options.get(fields, "template"),
     Core.or_default(Options.get(fields, "date-format"), "YYYY-MM-DD"), limit_setting(fields), String.eq(Options.get(fields, "dry-run"), "true"),
-    Options.get(fields, "subfolders")}
+    Options.get(fields, "subfolders"), Bool.not(String.eq(Options.get(fields, "hide-location"), "true"))}
 
 def keep_file(is_file: Bool, path: String, shown: String, stamp: String, acc: List<&2, Target>) -> List<&2, Target>:
   match is_file:
@@ -201,19 +202,19 @@ def answered(answer: Host.Reply, +prefix: String, asked: Nat, most: Nat, taken: 
       turn_done(Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}, ""}, used)
 
 def ask_once(+prefix: String, +asked: Nat, most: Nat, +taken: List<&2, String>, +spent: String, provider: String, base: String, key: String,
-  model: String, frames: Nat, +style: String, +chars: Nat, language: String, custom: String, +path: String, shown: String,
-  stamp: String, kind: String, limit: String) -> IO(Turn):
+  model: String, frames: String, +style: String, +chars: Nat, language: String, custom: String, +path: String, shown: String,
+  stamp: String, kind: String, limit: String, details: String) -> IO(Turn):
   do IO<Turn>:
     +result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
-      Nat.show(frames), path, Core.prompt(style, chars, language) ++ Retry.taken_line(taken), custom, limit)
+      frames, path, Core.prompt(style, chars, language) ++ details ++ Retry.taken_line(taken), custom, limit)
     turn : Turn <- answered(Model.answer(result), prefix, Nat.add(asked, 1n), most, taken,
       Retry.add_usage(spent, Model.usage(result)), path, shown, stamp, style, chars)
     return turn
 
 # Fuel is the most asks, so the loop always ends; the last ask renames.
 def ask_name(fuel: Nat, turn: Turn, +prefix: String, +most: Nat, +provider: String, +base: String, +key: String, +model: String,
-  +frames: Nat, +style: String, +chars: Nat, +language: String, +custom: String, +path: String, +shown: String,
-  +stamp: String, +kind: String, +limit: String) -> IO(Report):
+  +frames: String, +style: String, +chars: Nat, +language: String, +custom: String, +path: String, +shown: String,
+  +stamp: String, +kind: String, +limit: String, +details: String) -> IO(Report):
   match fuel turn:
     case _ Answered{report}:
       IO.pure(Report, report)
@@ -222,20 +223,22 @@ def ask_name(fuel: Nat, turn: Turn, +prefix: String, +most: Nat, +provider: Stri
     case 1n+left Asking{asked, taken, used}:
       do IO<Report>:
         next : Turn <- ask_once(prefix, asked, most, taken, used, provider, base, key, model, frames, style, chars,
-          language, custom, path, shown, stamp, kind, limit)
+          language, custom, path, shown, stamp, kind, limit, details)
         report : Report <- ask_name(left, next, prefix, most, provider, base, key, model, frames, style, chars, language,
-          custom, path, shown, stamp, kind, limit)
+          custom, path, shown, stamp, kind, limit, details)
         return report
 
-def suggest_name(provider: String, base: String, key: String, model: String, frames: Nat, +style: String, +chars: Nat,
+# A photo is dated by the day it was taken, anything else by the day it changed.
+def suggest_name(provider: String, base: String, key: String, model: String, frames: String, +style: String, +chars: Nat,
   language: String, custom: String, +path: String, +shown: String, +stamp: String, +kind: String, +limit: String,
-  mode: Folder.Mode) -> IO(Report):
+  mode: Folder.Mode, details: String, day: String) -> IO(Report):
   +most = Retry.asks(Bool.not(String.is_empty(limit)))
   do IO<Report>:
     modified : Host.Reply <- Host.date(stamp_seconds(stamp))
-    +prefix : String = Folder.place(Folder.folder(mode, Folder.kind_named(kind), reply_text(modified), "", style), path)
+    +prefix : String = Folder.place(Folder.folder(mode, Folder.kind_named(kind), Core.or_default(day, reply_text(modified)), "", style),
+      path)
     report : Report <- ask_name(most, Asking{0n, [], ""}, prefix, most, provider, base, key, model, frames, style, chars,
-      language, custom, path, shown, stamp, kind, limit)
+      language, custom, path, shown, stamp, kind, limit, details)
     return report
 
 # --template: the model fills in fields, the file and the clock the rest.
@@ -257,13 +260,13 @@ def model_values(parsed: Maybe<&2, Value.Json>, +keys: List<&2, String>, answer:
       Template.answer_values(answer, keys)
 
 # With no field for the model to fill, nothing is asked and nothing is used.
-def ask_fields(skip: Bool, provider: String, base: String, key: String, model: String, kind: String, frames: Nat,
+def ask_fields(skip: Bool, provider: String, base: String, key: String, model: String, kind: String, frames: String,
   path: String, prompt: String, custom: String, limit: String) -> IO(Host.Reply):
   match skip:
     case True{}:
       IO.pure(Host.Reply, Host.Output{"\0"})
     case False{}:
-      Model.suggest(provider, base, key, model, kind, Nat.show(frames), path, prompt, custom, limit)
+      Model.suggest(provider, base, key, model, kind, frames, path, prompt, custom, limit)
 
 def apply_template(+name: String, path: String, +shown: String, stamp: String, empty: Bool) -> IO(Report):
   match empty:
@@ -274,10 +277,10 @@ def apply_template(+name: String, path: String, +shown: String, stamp: String, e
         result : Host.Reply <- Host.rename_file(path, name, shown, stamp)
         return renamed(result, shown)
 
-# --subfolders date: the date the model read, else the day the file changed.
+# --subfolders date: the date the model read, else the day the photo was taken, else the day the file changed.
 def folder_date(+values: List<&2, Template.Value>) -> String:
   +found = Template.lookup(values, "date")
-  Core.choose_match(Template.is_date(found), found, Template.lookup(values, "modified"))
+  Core.choose_match(Template.is_date(found), found, Template.day_of(values))
 
 def templated(answer: Host.Reply, +keys: List<&2, String>, files: List<&2, Template.Value>, template: String, +style: String,
   chars: Nat, format: String, +path: String, +shown: String, stamp: String, mode: Folder.Mode, kind: String,
@@ -298,39 +301,56 @@ def field_list(empty: Bool, field: String) -> List<&2, String>:
     case False{}:
       [field]
 
-def suggest_fields(provider: String, base: String, key: String, model: String, frames: Nat, +style: String, +chars: Nat,
+def suggest_fields(provider: String, base: String, key: String, model: String, frames: String, +style: String, +chars: Nat,
   language: String, custom: String, +template: String, format: String, +path: String, +shown: String, +stamp: String,
-  +kind: String, limit: String, mode: Folder.Mode, +field: String) -> IO(Report):
+  +kind: String, limit: String, mode: Folder.Mode, +field: String, details: String, day: String) -> IO(Report):
   +keys = Template.model_keys(List.append(&2, String, Template.keys(template), field_list(String.is_empty(field), field)), [])
   do IO<Report>:
     +answer : Host.Reply <- ask_fields(List.is_empty(&2, String, keys), provider, base, key, model, kind, frames, path,
-      Template.prompt(keys, language, chars), custom, limit)
+      Template.prompt(keys, language, chars) ++ details, custom, limit)
     modified : Host.Reply <- Host.date(stamp_seconds(stamp))
     today : Host.Reply <- Host.date("")
     report : Report <- templated(Model.answer(answer), keys, [Template.Value{"original", Template.stem(shown)},
-      Template.Value{"modified", reply_text(modified)}, Template.Value{"today", reply_text(today)}],
+      Template.Value{"taken", day}, Template.Value{"modified", reply_text(modified)}, Template.Value{"today", reply_text(today)}],
       template, style, chars, format, path, shown, stamp, mode, kind, field)
     return with_usage(report, Model.usage(answer))
 
-def suggest_by(plain: Bool, provider: String, base: String, key: String, model: String, frames: Nat, style: String, chars: Nat,
+def suggest_by(plain: Bool, provider: String, base: String, key: String, model: String, frames: String, style: String, chars: Nat,
   language: String, custom: String, template: String, format: String, path: String, shown: String, stamp: String, kind: String,
-  limit: String, mode: Folder.Mode, field: String) -> IO(Report):
+  limit: String, mode: Folder.Mode, field: String, details: String, day: String) -> IO(Report):
   match plain:
     case True{}:
-      suggest_name(provider, base, key, model, frames, style, chars, language, custom, path, shown, stamp, kind, limit, mode)
+      suggest_name(provider, base, key, model, frames, style, chars, language, custom, path, shown, stamp, kind, limit, mode,
+        details, day)
     case False{}:
       suggest_fields(provider, base, key, model, frames, style, chars, language, custom, template, format, path, shown, stamp, kind,
-        limit, mode, field)
+        limit, mode, field, details, day)
+
+# Only photos are read for their EXIF.
+def photo_info(image: Bool, path: String) -> IO(List<&2, String>):
+  match image:
+    case True{}:
+      Host.photo_info(path)
+    case False{}:
+      IO.pure(List<&2, String>, [])
 
 # --subfolders FIELD without a template asks for a title as well, the new name.
-def suggest(settings: Settings, path: String, shown: String, stamp: String, kind: String) -> IO(Report):
+# With --hide-location the material reader also takes the place out of the image.
+def suggest(settings: Settings, +path: String, shown: String, stamp: String, +kind: String) -> IO(Report):
   match settings:
-    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format, limit, _, +subfolders}:
+    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format, limit, _, +subfolders,
+      +place}:
       +mode = Folder.read_mode(subfolders)
       +field = Folder.field_key(mode)
       +plain = String.is_empty(template) && String.is_empty(field)
-      suggest_by(plain, provider, base, key, model, frames, style, chars, language, custom,
-        Core.choose_match(String.is_empty(template), "{title}", template), format, path, shown, stamp, kind, limit, mode, field)
+      +image = String.eq(kind, "image")
+      do IO<Report>:
+        +info : List<&2, String> <- photo_info(image, path)
+        report : Report <- suggest_by(plain, provider, base, key, model,
+          Core.choose_match(image && Bool.not(place), "hide-location", Nat.show(frames)), style, chars, language, custom,
+          Core.choose_match(String.is_empty(template), "{title}", template), format, path, shown, stamp, kind, limit, mode, field,
+          Photo.details(info, place), Photo.taken_day(info))
+        return report
 
 def process_kind(kind: Core.FileKind, settings: Settings, path: String, shown: String, stamp: String) -> IO(Report):
   match kind:
@@ -357,7 +377,7 @@ def process_path(+ext: String, settings: Settings, path: String, shown: String, 
 
 def settings_dry(settings: Settings) -> Bool:
   match settings:
-    case Config{_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, dry, _}:
+    case Config{_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, dry, _, _}:
       dry
 
 def relabeled(dry: Bool, report: Report) -> Report:
@@ -966,7 +986,7 @@ def price_meter(manual: Bool, +provider: String, +fields: List<&2, String>, fram
 
 def run(path: String, +fields: List<&2, String>, +settings: Settings) -> IO(Unit):
   match settings:
-    case Config{+provider, +base, _, +model, +frames, _, _, _, +recursive, +custom, +jobs, +patterns, +template, _, _, _, _}:
+    case Config{+provider, +base, _, +model, +frames, _, _, _, +recursive, +custom, +jobs, +patterns, +template, _, _, _, _, _}:
       do IO<Unit>:
         IO.print("Provider: " ++ provider ++ "  Model: " ++ model ++ "  Endpoint: " ++ base ++ "  Jobs: " ++ Nat.show(jobs))
         log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))

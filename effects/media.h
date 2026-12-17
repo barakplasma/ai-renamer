@@ -190,25 +190,106 @@ static void ar_base64(ARBuffer *out, const unsigned char *bytes, size_t len) {
   }
   out->data[out->len] = 0;
 }
-static bool ar_image(ARWork *w, const char *path) {
+/* A JPEG from a converter's output, at most 20 MiB. */
+static bool ar_jpeg_from(char *const args[], ARBuffer *jpeg) {
+  ARWork scratch = {0};
+  jpeg->len = 0;
+  bool ok = ar_capture(&scratch, args, jpeg, (20<<20)+1) && jpeg->len >= 3 && jpeg->len <= 20<<20 &&
+    (unsigned char)jpeg->data[0] == 0xFF && (unsigned char)jpeg->data[1] == 0xD8;
+  free(scratch.error);
+  free(scratch.out.data);
+  return ok;
+}
+/* gif, webp, avif, heic and heif as a JPEG of at most 2048 pixels a side,
+   which every vision model reads: ImageMagick, then sips on macOS, then ffmpeg. */
+static bool ar_to_jpeg(const char *path, const char *ext, ARBuffer *jpeg) {
+  char coder[8] = "";
+  for (size_t i = 0; ext[i+1] && i + 1 < sizeof coder; ++i) coder[i] = (char)tolower((unsigned char)ext[i+1]);
+  if (!strcmp(coder, "heif")) strcpy(coder, "heic");
+  char *source;
+  if (asprintf(&source, "%s:%s[0]", coder, path) < 0) abort();
+  char *magick[] = {"magick", source, "-auto-orient", "-resize", "2048x2048>", "-strip", "-quality", "85", "jpg:-", NULL};
+  bool ok = ar_jpeg_from(magick, jpeg);
+  if (!ok) { magick[0] = "convert"; ok = ar_jpeg_from(magick, jpeg); }
+  free(source);
+#ifdef __APPLE__
+  if (!ok) {
+    const char *tmp = getenv("TMPDIR");
+    char *dir = ar_join(tmp && *tmp ? tmp : "/tmp", "ai-renamer-XXXXXX");
+    if (mkdtemp(dir)) {
+      char *out = ar_join(dir, "photo.jpg");
+      char *sips[] = {"sips", "-s", "format", "jpeg", "-Z", "2048", (char *)path, "--out", out, NULL};
+      ARWork scratch = {0};
+      if (ar_capture(&scratch, sips, &scratch.out, 8192)) {
+        int fd = open(out, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd >= 0) {
+          jpeg->len = 0;
+          ok = ar_read(fd, jpeg, (20<<20)+1) && jpeg->len >= 3 && jpeg->len <= 20<<20 &&
+            (unsigned char)jpeg->data[0] == 0xFF && (unsigned char)jpeg->data[1] == 0xD8;
+          close(fd);
+        }
+      }
+      free(scratch.error); free(scratch.out.data);
+      unlink(out); free(out);
+      rmdir(dir);
+    }
+    free(dir);
+  }
+#endif
+  if (!ok) {
+    char *ffmpeg[] = {"ffmpeg", "-nostdin", "-v", "error", "-i", (char *)path, "-frames:v", "1",
+      "-vf", "scale='min(2048,iw)':'min(2048,ih)':force_original_aspect_ratio=decrease",
+      "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-", NULL};
+    ok = ar_jpeg_from(ffmpeg, jpeg);
+  }
+  return ok;
+}
+static void ar_image_out(ARWork *w, const char *mime, const ARBuffer *image) {
+  if (w->out.len + image->len * 2 > 64<<20) { ar_message(w, "image size limit exceeded"); return; }
+  ar_field(&w->out, mime);
+  ar_base64(&w->out, (const unsigned char *)image->data, image->len);
+  ar_append(&w->out, "", 1);
+}
+static bool ar_read_photo(ARWork *w, const char *path, ARBuffer *image, size_t limit) {
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) { ar_error(w, "open image", errno); return false; }
+  struct stat st;
+  bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && ar_read(fd, image, limit + 1) && image->len && image->len <= limit;
+  close(fd);
+  if (!ok) ar_message(w, "unreadable image or image size limit exceeded");
+  return ok;
+}
+/* HIDE: --hide-location, so the place is taken out of the image's EXIF too. */
+static bool ar_image(ARWork *w, const char *path, bool hide) {
   const char *ext = ar_ext(path), *mime = "image/jpeg";
   if (!strcasecmp(ext, ".png")) mime = "image/png";
   if (!strcasecmp(ext, ".tif") || !strcasecmp(ext, ".tiff")) mime = "image/tiff";
   if (!strcasecmp(ext, ".bmp")) mime = "image/bmp";
-  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0) { ar_error(w, "open image", errno); return false; }
-  struct stat st;
+  if (!strcasecmp(ext, ".gif")) mime = "image/gif";
+  if (!strcasecmp(ext, ".webp")) mime = "image/webp";
+  bool foreign = !strcasecmp(ext, ".avif") || !strcasecmp(ext, ".heic") || !strcasecmp(ext, ".heif");
   ARBuffer image = {0};
-  bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && ar_read(fd, &image, (20<<20)+1);
-  close(fd);
-  if (!ok || !image.len || image.len > 20<<20 || w->out.len + image.len * 2 > 64<<20) {
-    ar_message(w, "unreadable image or image size limit exceeded"); free(image.data); return false;
+  if (foreign || !strcasecmp(ext, ".gif") || !strcasecmp(ext, ".webp")) {
+    if (ar_to_jpeg(path, ext, &image)) { ar_image_out(w, "image/jpeg", &image); free(image.data); return !w->error; }
+    free(image.data);
+    image = (ARBuffer){0};
+    if (foreign) {
+      ar_message(w, "cannot read this photo: install ImageMagick with HEIC and AVIF support, or ffmpeg");
+      return false;
+    }
   }
-  ar_field(&w->out, mime);
-  ar_base64(&w->out, (const unsigned char *)image.data, image.len);
-  ar_append(&w->out, "", 1);
+  if (!ar_read_photo(w, path, &image, 20<<20)) { free(image.data); return false; }
+  if (hide) ar_exif_hide_place((unsigned char *)image.data, image.len);
+  ar_image_out(w, mime, &image);
   free(image.data);
-  return true;
+  return !w->error;
+}
+/* A photo's EXIF fields, as ar_exif_fields gives them. */
+static void ar_photo_info(void *task) {
+  ARWork *w = task;
+  ARBuffer image = {0};
+  if (ar_read_photo(w, w->arg[0], &image, 64<<20)) ar_exif_fields(&w->out, (const unsigned char *)image.data, image.len);
+  free(image.data);
 }
 static void ar_video(ARWork *w, char *path, int frames, double seconds) {
   ARBuffer out = {0};
@@ -240,7 +321,7 @@ static void ar_video(ARWork *w, char *path, int frames, double seconds) {
     snprintf(prompt, sizeof prompt, "Analyze these %zu frames from a %.1f-second video. One frame every %.1f seconds.",
       found, seconds, seconds/count);
     ar_field(&w->out, prompt);
-    for (size_t i = 0; i < found && !w->error; ++i) ar_image(w, paths[i]);
+    for (size_t i = 0; i < found && !w->error; ++i) ar_image(w, paths[i], false);
   } else if (ok) ar_message(w, "no video frames could be extracted");
   for (size_t i = 0; i < found; ++i) { unlink(paths[i]); free(paths[i]); }
   rmdir(dir);
@@ -249,7 +330,7 @@ static void ar_video(ARWork *w, char *path, int frames, double seconds) {
 static void ar_material(void *task) {
   ARWork *w = task;
   char *kind = w->arg[0], *path = w->arg[2];
-  if (!strcmp(kind, "image")) { ar_field(&w->out, ""); ar_image(w, path); return; }
+  if (!strcmp(kind, "image")) { ar_field(&w->out, ""); ar_image(w, path, !strcmp(w->arg[1], "hide-location")); return; }
   if (!strcmp(kind, "video")) {
     int frames = atoi(w->arg[1]);
     if (frames < 1 || frames > 64) { ar_message(w, "invalid frame count"); return; }

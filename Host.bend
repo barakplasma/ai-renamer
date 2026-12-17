@@ -93,6 +93,13 @@ def http(url: String, key: String, body: String) -> IO(Reply):
     result : Result<&1, &1, U32 & String, String> <- http_native(url, key, body)
     return decode(result)
 
+def photo_fields(reply: Reply) -> List<&2, String>:
+  match reply:
+    case Output{text}:
+      String.split(text, '\0')
+    case Error{_}:
+      []
+
 def material_native(kind: String, frames: String, path: String, duration: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effects/native.c"
   import "./effects/unsupported.js"
@@ -101,6 +108,16 @@ def material(kind: String, frames: String, path: String, duration: String) -> IO
   do IO<Reply>:
     result : Result<&1, &1, U32 & String, String> <- material_native(kind, frames, path, duration)
     return decode(result)
+
+def photo_info_native(path: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# A photo's EXIF fields as Photo.details reads them; none when it cannot be read.
+def photo_info(path: String) -> IO(List<&2, String>):
+  do IO<List<&2, String>>:
+    result : Result<&1, &1, U32 & String, String> <- photo_info_native(path)
+    return photo_fields(decode(result))
 
 def unpack(s: String) -> List<&2, String>:
   String.split(s, '\0')

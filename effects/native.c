@@ -1,5 +1,6 @@
 /* Direct Bend effects. Included by the native C emitter. */
 #include <curl/curl.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <spawn.h>
 #include <fcntl.h>
@@ -221,6 +222,7 @@ static int ar_sub_dir(int dir, const char *path, const char **leaf, bool create)
 
 #include "effects/files.h"
 #include "effects/journal.h"
+#include "effects/photo.h"
 #include "effects/media.h"
 #include "effects/pattern.h"
 #include "effects/date.h"
@@ -275,6 +277,11 @@ static void __attribute__((constructor)) ar_use_http(void) { io_eff(CID(http_nat
 #ifdef CID(material_native)
 static Term ar_io_material(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 4, ar_material); }
 static void __attribute__((constructor)) ar_use_material(void) { io_eff(CID(material_native), ar_io_material); }
+#endif
+
+#ifdef CID(photo_info_native)
+static Term ar_io_photo_info(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_photo_info); }
+static void __attribute__((constructor)) ar_use_photo_info(void) { io_eff(CID(photo_info_native), ar_io_photo_info); }
 #endif
 
 #ifdef CID(docling_native)

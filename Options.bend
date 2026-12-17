@@ -61,6 +61,10 @@ def dry_arg() -> Shake.Arg:
   Shake.flag("dry-run", None{}, Some{"dry-run"},
     "Show the new names and save them without renaming; ai-renamer --apply renames the files to them later")
 
+def hide_location_arg() -> Shake.Arg:
+  Shake.flag("hide-location", None{}, Some{"hide-location"},
+    "Leave out where a photo was taken, in the prompt and in the image sent to the model")
+
 def subfolders_arg() -> Shake.Arg:
   Shake.many("subfolders", None{}, Some{"subfolders"},
     "Put renamed files in a folder next to them: file-type, date (like 2026/12) or a field like company; off by default",
@@ -76,7 +80,7 @@ def cost_keys() -> List<&2, String>:
 
 def spec() -> Shake.Cli:
   Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
-    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> dry_arg() <> subfolders_arg() <>
+    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> dry_arg() <> hide_location_arg() <> subfolders_arg() <>
       List.append(&2, Shake.Arg, watch_args(), List.append(&2, Shake.Arg, template_args(), List.append(&2, Shake.Arg, cost_args(), option_args(options())))), [])
 
 def prepend_value(found: List<&2, String>, key: String, rest: List<&2, String>) -> List<&2, String>:
@@ -116,10 +120,10 @@ def flag_value(on: Bool, +key: String, rest: List<&2, String>) -> List<&2, Strin
       rest
 
 def run_settings(+found: Shake.Matched) -> List<&2, String>:
-  flag_value(Shake.on(found, "dry-run"), "dry-run", flag_value(Shake.on(found, "watch"), "watch",
+  flag_value(Shake.on(found, "dry-run"), "dry-run", flag_value(Shake.on(found, "hide-location"), "hide-location", flag_value(Shake.on(found, "watch"), "watch",
     prepend_value(Shake.get_all(found, "watch-every"), "watch-every", pairs("pattern", Shake.get_all(found, "pattern"),
     prepend_value(Shake.get_all(found, "template"), "template", prepend_value(Shake.get_all(found, "subfolders"), "subfolders", prepend_value(Shake.get_all(found, "date-format"), "date-format",
-      last_values(cost_keys(), found))))))))
+      last_values(cost_keys(), found)))))))))
 
 def read_match(path: Maybe<&2, String>, +found: Shake.Matched) -> Parsed:
   match path:
