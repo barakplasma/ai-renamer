@@ -11,13 +11,14 @@ import ./Pattern.bend as Pattern
 import ./Template.bend as Template
 import ./JsonData.bend as JsonData
 import ./Cost.bend as Cost
+import ./Plan.bend as Plan
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
 type Settings is Data:
   Config{provider: String, base: String, key: String, model: String, frames: Nat, style: String,
     chars: Nat, language: String, recursive: String, custom: String, jobs: Nat, patterns: List<&2, String>,
-    template: String, date_format: String, limit: String}
+    template: String, date_format: String, limit: String, dry: Bool}
 
 type Target is Data:
   Target{path: String, shown: String, stamp: String}
@@ -63,7 +64,7 @@ def assemble(+fields: List<&2, String>, +provider: String, model: String) -> Set
     Core.or_default(Options.get(fields, "defaultLanguage"), "English"), Options.get(fields, "defaultIncludeSubdirectories"),
     Options.get(fields, "defaultCustomPrompt"), setting_number(Options.get(fields, "defaultJobs"), 16n, 64n),
     Options.get_all(fields, "pattern"), Options.get(fields, "template"),
-    Core.or_default(Options.get(fields, "date-format"), "YYYY-MM-DD"), limit_setting(fields)}
+    Core.or_default(Options.get(fields, "date-format"), "YYYY-MM-DD"), limit_setting(fields), String.eq(Options.get(fields, "dry-run"), "true")}
 
 def keep_file(is_file: Bool, path: String, shown: String, stamp: String, acc: List<&2, Target>) -> List<&2, Target>:
   match is_file:
@@ -233,7 +234,7 @@ def suggest_by(plain: Bool, provider: String, base: String, key: String, model: 
 
 def suggest(settings: Settings, path: String, shown: String, stamp: String, kind: String) -> IO(Report):
   match settings:
-    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format, limit}:
+    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format, limit, _}:
       suggest_by(String.is_empty(template), provider, base, key, model, frames, style, chars, language, custom, template, format,
         path, shown, stamp, kind, limit)
 
@@ -260,10 +261,22 @@ def process_extension(convert: Bool, ext: String, settings: Settings, path: Stri
 def process_path(+ext: String, settings: Settings, path: String, shown: String, stamp: String) -> IO(Report):
   process_extension(Core.docling_extension(ext), ext, settings, path, shown, stamp)
 
-def process_target(target: Target, settings: Settings) -> IO(Report):
+def settings_dry(settings: Settings) -> Bool:
+  match settings:
+    case Config{_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, dry}:
+      dry
+
+def relabeled(dry: Bool, report: Report) -> Report:
+  match report:
+    case Report{message, failed, usage}:
+      Report{Plan.relabel(dry, message), failed, usage}
+
+def process_target(target: Target, +settings: Settings) -> IO(Report):
   match target:
     case Target{+path, shown, stamp}:
-      process_path(Files.path.extension(path), settings, path, shown, stamp)
+      do IO<Report>:
+        report : Report <- process_path(Files.path.extension(path), settings, path, shown, stamp)
+        return relabeled(settings_dry(settings), report)
 
 # A file sent to a worker, with the money held back for it.
 type Ticket is Data:
@@ -549,14 +562,23 @@ def wrap_up(state: Dispatch, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: 
         show_spent(meter_shown(meter), ledger, meter_budget(meter), skipped)
         finish(failed)
 
-def announce_journal(result: Host.Reply) -> IO(Unit):
+def announce_id(dry: Bool, +id: String) -> IO(Unit):
+  match dry:
+    case True{}:
+      do IO<Unit>:
+        IO.print("Dry run: nothing will be renamed. Plan ID: " ++ id)
+        IO.print("Rename the files to these names: ai-renamer --apply " ++ id)
+    case False{}:
+      do IO<Unit>:
+        IO.print("Run ID: " ++ id)
+        IO.print("Undo this run: ai-renamer --rollback " ++ id)
+
+def announce_journal(result: Host.Reply, dry: Bool) -> IO(Unit):
   match result:
     case Host.Error{message}:
       IO.die(Unit, 1, "Cannot start the recovery journal: " ++ message)
     case Host.Output{+id}:
-      do IO<Unit>:
-        IO.print("Run ID: " ++ id)
-        IO.print("Undo this run: ai-renamer --rollback " ++ id)
+      announce_id(dry, id)
 
 def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Unit):
   match scan:
@@ -564,8 +586,8 @@ def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(
       +total = List.length(&2, Target, files)
       +workers = Nat.min(total, jobs)
       do IO<Unit>:
-        journal : Host.Reply <- Host.begin_run()
-        announce_journal(journal)
+        journal : Host.Reply <- Host.begin_run(Core.choose_match(settings_dry(settings), "plan", ""))
+        announce_journal(journal, settings_dry(settings))
         log_all(dirs, "Processing directory: ")
         log_all(warnings, "🟡 Directory error: ")
         show_estimate(meter_shown(meter), files, meter)
@@ -709,7 +731,7 @@ def price_meter(manual: Bool, +provider: String, +fields: List<&2, String>, fram
 
 def run(path: String, +fields: List<&2, String>, +settings: Settings) -> IO(Unit):
   match settings:
-    case Config{+provider, +base, _, +model, +frames, _, _, _, +recursive, +custom, +jobs, +patterns, +template, _, _}:
+    case Config{+provider, +base, _, +model, +frames, _, _, _, +recursive, +custom, +jobs, +patterns, +template, _, _, _}:
       do IO<Unit>:
         IO.print("Provider: " ++ provider ++ "  Model: " ++ model ++ "  Endpoint: " ++ base ++ "  Jobs: " ++ Nat.show(jobs))
         log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))
@@ -782,6 +804,13 @@ def print_host(result: Host.Reply) -> IO(Unit):
 def run_rollback(id: String) -> IO(Unit):
   do IO<Unit>:
     result : Host.Reply <- Host.rollback(id, Rollback.policy())
+    print_host(result)
+
+def run_apply(id: String) -> IO(Unit):
+  do IO<Unit>:
+    journal : Host.Reply <- Host.begin_run("")
+    announce_journal(journal, False{})
+    result : Host.Reply <- Host.apply_plan(id, Plan.policy())
     print_host(result)
 
 def list_runs() -> IO(Unit):
@@ -876,6 +905,8 @@ def start(args: Options.Parsed) -> IO(Unit):
       run_rollback(id)
     case Options.Runs{}:
       list_runs()
+    case Options.Apply{id}:
+      run_apply(id)
     case Options.Help{}:
       IO.print(Options.help())
     case Options.Version{}:

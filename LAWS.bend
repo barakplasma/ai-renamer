@@ -387,6 +387,8 @@ law apply_never_moves_a_changed_file:
   {Plan.decide(Rollback.Different{}, planned) == Plan.SourceChanged{} : Plan.Step}
 
 # A planned name that another file took since the dry run is never overwritten.
+# Both names matching means an interrupted link move left two links to one
+# file. Apply leaves that alone; --rollback with the run ID cleans it up.
 law apply_never_overwrites_a_taken_name:
   {Plan.decide(Rollback.Matching{}, Rollback.Different{}) == Plan.NameTaken{} : Plan.Step} &
   {Plan.decide(Rollback.Matching{}, Rollback.Matching{}) == Plan.NameTaken{} : Plan.Step}

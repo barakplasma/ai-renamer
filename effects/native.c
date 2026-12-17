@@ -199,7 +199,7 @@ static void __attribute__((constructor)) ar_use_scan(void) { io_eff(CID(scan_nat
 #endif
 
 #ifdef CID(begin_run_native)
-static Term ar_io_begin_run(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 0, ar_begin); }
+static Term ar_io_begin_run(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_begin); }
 static void __attribute__((constructor)) ar_use_begin_run(void) { io_eff(CID(begin_run_native), ar_io_begin_run); }
 #endif
 
@@ -211,6 +211,11 @@ static void __attribute__((constructor)) ar_use_rename_file(void) { io_eff(CID(r
 #ifdef CID(rollback_native)
 static Term ar_io_rollback(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_rollback); }
 static void __attribute__((constructor)) ar_use_rollback(void) { io_eff(CID(rollback_native), ar_io_rollback); }
+#endif
+
+#ifdef CID(apply_plan_native)
+static Term ar_io_apply_plan(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 2, ar_apply); }
+static void __attribute__((constructor)) ar_use_apply_plan(void) { io_eff(CID(apply_plan_native), ar_io_apply_plan); }
 #endif
 
 #ifdef CID(runs_native)

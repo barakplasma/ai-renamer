@@ -206,6 +206,26 @@ With a price, the run prints an estimate before the first request and what it sp
 
 `--budget` is the most the run may spend. Each request sets aside its worst case before it is sent: one token per byte of text, 1,600 per image or video frame, the prompt, and `--max-output` tokens of answer (default 2048, sent to the model as its output limit). When a request comes back, the cost of the tokens the model reports replaces what it set aside. A file whose worst case no longer fits waits for running requests, and is skipped once none are left, keeping its name. A local model costs nothing, so `--budget` with a cloud provider needs a price. None of these options is saved to `~/ai-renamer.json`. The design and its laws are in [ADR 0001](docs/adr/0001-cost-estimates-and-budget.md).
 
+## Try a dry run first
+
+`--dry-run` asks the model for names and prints what would happen, but renames
+nothing. The names are saved as a plan, and `--apply` uses that plan without
+asking the model again:
+
+```sh
+ai-renamer ~/Downloads --dry-run
+# ⚪ Would rename: ~/Downloads/IMG_2041.jpg to beach-sunset.jpg
+# Dry run: nothing will be renamed. Plan ID: 20261217T160501Z-5937fd968a9a3831
+ai-renamer --apply            # the latest plan
+ai-renamer --apply PLAN_ID    # a named plan
+```
+
+Apply checks every file again first. A file that changed or moved since the dry
+run stays as it is, and so does a planned name that something else took. Running
+`--apply` twice is safe: files already renamed are reported and left alone.
+`--apply` writes the same recovery journal as a normal run, so `--rollback RUN_ID`
+undoes it. `--dry-run` is never saved as a default.
+
 ## Checks and releases
 
 ```sh

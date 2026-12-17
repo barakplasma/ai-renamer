@@ -8,6 +8,7 @@ type Parsed is Data:
   Version{}
   Rollback{id: String}
   Runs{}
+  Apply{id: String}
 
 type Option is Data:
   Option{key: String, short: String, long: String, description: String}
@@ -56,12 +57,16 @@ def cost_args() -> List<&2, Shake.Arg>:
     "Most this run may spend in US dollars, like 0.50. Files that would go over it are skipped", False{}, None{}, []),
    Shake.many("max-output", None{}, Some{"max-output"}, "Longest answer in tokens with --budget (default: 2048)", False{}, None{}, [])]
 
+def dry_arg() -> Shake.Arg:
+  Shake.flag("dry-run", None{}, Some{"dry-run"},
+    "Show the new names and save them without renaming; ai-renamer --apply renames the files to them later")
+
 def cost_keys() -> List<&2, String>:
   ["price", "price-in", "price-out", "budget", "max-output"]
 
 def spec() -> Shake.Cli:
   Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
-    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <>
+    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> dry_arg() <>
       List.append(&2, Shake.Arg, template_args(), List.append(&2, Shake.Arg, cost_args(), option_args(options()))), [])
 
 def prepend_value(found: List<&2, String>, key: String, rest: List<&2, String>) -> List<&2, String>:
@@ -93,10 +98,17 @@ def last_values(keys: List<&2, String>, +found: Shake.Matched) -> List<&2, Strin
     case Con{+key, rest}:
       prepend_value(List.reverse(&2, String, Shake.get_all(found, key)), key, last_values(rest, found))
 
+def flag_value(on: Bool, +key: String, rest: List<&2, String>) -> List<&2, String>:
+  match on:
+    case True{}:
+      key <> "true" <> rest
+    case False{}:
+      rest
+
 def run_settings(+found: Shake.Matched) -> List<&2, String>:
-  pairs("pattern", Shake.get_all(found, "pattern"),
+  flag_value(Shake.on(found, "dry-run"), "dry-run", pairs("pattern", Shake.get_all(found, "pattern"),
     prepend_value(Shake.get_all(found, "template"), "template", prepend_value(Shake.get_all(found, "date-format"), "date-format",
-      last_values(cost_keys(), found))))
+      last_values(cost_keys(), found)))))
 
 def read_match(path: Maybe<&2, String>, +found: Shake.Matched) -> Parsed:
   match path:
@@ -128,8 +140,18 @@ def rollback_only(args: List<&2, String>) -> Parsed:
     case _:
       Invalid{"Usage: ai-renamer --rollback RUN_ID"}
 
+def apply_only(args: List<&2, String>) -> Parsed:
+  match args:
+    case Nil{}:
+      Apply{""}
+    case Con{id, Nil{}}:
+      Apply{id}
+    case _:
+      Invalid{"Usage: ai-renamer --apply [PLAN_ID]"}
+
 def is_special(+operation: String) -> U32:
-  (Bool.to_u32(String.eq(operation, "--rollback")) + 2 * Bool.to_u32(String.eq(operation, "--list-runs")) : U32)
+  (Bool.to_u32(String.eq(operation, "--rollback")) + 2 * Bool.to_u32(String.eq(operation, "--list-runs")) +
+    3 * Bool.to_u32(String.eq(operation, "--apply")) : U32)
 
 def list_only(args: List<&2, String>) -> Parsed:
   match args:
@@ -144,6 +166,8 @@ def parse_entry(mode: U32, operation: String, rest: List<&2, String>) -> Parsed:
       rollback_only(rest)
     case 2:
       list_only(rest)
+    case 3:
+      apply_only(rest)
     case _:
       read_parse(Shake.parse(spec(), operation <> rest))
 
@@ -187,4 +211,4 @@ def argv() -> IO(List<&2, String>):
   Shake.argv()
 
 def help() -> String:
-  Shake.help(spec(), []) ++ "\nDocuments:\n  Set DOCLING_SERVE_URL and optionally DOCLING_SERVE_API_KEY.\n\nRecovery:\n  ai-renamer --rollback RUN_ID\n  ai-renamer --list-runs"
+  Shake.help(spec(), []) ++ "\nDocuments:\n  Set DOCLING_SERVE_URL and optionally DOCLING_SERVE_API_KEY.\n\nDry runs:\n  ai-renamer PATH --dry-run\n  ai-renamer --apply [PLAN_ID]\n\nRecovery:\n  ai-renamer --rollback RUN_ID\n  ai-renamer --list-runs"

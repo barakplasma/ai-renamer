@@ -661,6 +661,54 @@ class Renamer(unittest.TestCase):
                 self.assertIn(message, output)
         self.assertEqual(calls, [])
         self.assertTrue((self.files / "a.txt").exists())
+    def test_dry_run_renames_nothing_and_apply_uses_its_names(self):
+        (self.files / "a.txt").write_text("a")
+        (self.files / "b.txt").write_text("b")
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--dry-run")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Dry run: nothing will be renamed.", output)
+        self.assertEqual(output.count("⚪ Would rename: "), 2, output)
+        self.assertNotIn("🟢", output)
+        self.assertEqual(sorted(p.name for p in self.files.iterdir()), ["a.txt", "b.txt"])
+        saved = json.loads((self.home / "ai-renamer.json").read_text())
+        self.assertNotIn("dry", json.dumps(saved))
+        plan = re.search(r"ai-renamer --apply (\S+)", output).group(1)
+        output = self.run_cli("--apply")
+        self.assertIn(f"Applied plan {plan}: renamed 2, already renamed 0, not renamed 0.", output)
+        self.assertEqual(sorted(p.read_text() for p in self.files.glob("quarterly-report*.txt")), ["a", "b"])
+        output = self.run_cli("--apply", plan)
+        self.assertIn("renamed 0, already renamed 2, not renamed 0.", output)
+        run = re.search(r"Run ID: (\S+)", self.run_cli("--apply", plan)).group(1)
+        self.assertIn("restored 0 file(s)", self.run_cli("--rollback", run))
+
+    def test_apply_leaves_changed_files_and_taken_names_alone(self):
+        (self.files / "a.txt").write_text("a")
+        (self.files / "b.txt").write_text("b")
+        (self.files / "c.txt").write_text("c")
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "--dry-run", "--jobs", "1")
+        planned = dict(re.findall(r"Would rename: (\S+) to (\S+)", output))
+        (self.files / "a.txt").write_text("edited")
+        (self.files / planned["b.txt"]).write_text("someone else")
+        output = self.run_cli("--apply", ok=False)
+        self.assertIn("a.txt: the file changed or moved since the dry run", output)
+        self.assertIn("b.txt: the planned name is taken now", output)
+        self.assertIn("renamed 1, already renamed 0, not renamed 2.", output)
+        self.assertEqual((self.files / "a.txt").read_text(), "edited")
+        self.assertEqual((self.files / "b.txt").read_text(), "b")
+        self.assertEqual((self.files / planned["b.txt"]).read_text(), "someone else")
+        self.assertEqual((self.files / planned["c.txt"]).read_text(), "c")
+        run = re.search(r"Run ID: (\S+)", output).group(1)
+        self.run_cli("--rollback", run)
+        self.assertEqual((self.files / "c.txt").read_text(), "c")
+
+    def test_apply_without_a_dry_run_says_so(self):
+        output = self.run_cli("--apply", ok=False)
+        self.assertIn("no dry run to apply", output)
+        output = self.run_cli("--apply", "not-an-id", ok=False)
+        self.assertIn("invalid plan ID", output)
+
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and a C compiler")
 class RenamerWithoutRenameNoreplace(Renamer):

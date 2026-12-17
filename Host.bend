@@ -38,13 +38,23 @@ def scan(path: String, recursive: String) -> IO(Reply):
     result : Result<&1, &1, U32 & String, String> <- scan_native(path, recursive)
     return decode(result)
 
-def begin_run_native() -> IO(Result<&1, &1, U32 & String, String>):
+# mode "plan" starts a dry run: renames are saved to a plan, not made.
+def begin_run_native(mode: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effects/native.c"
   import "./effects/unsupported.js"
 
-def begin_run() -> IO(Reply):
+def begin_run(mode: String) -> IO(Reply):
   do IO<Reply>:
-    result : Result<&1, &1, U32 & String, String> <- begin_run_native()
+    result : Result<&1, &1, U32 & String, String> <- begin_run_native(mode)
+    return decode(result)
+
+def apply_plan_native(id: String, policy: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+def apply_plan(id: String, policy: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- apply_plan_native(id, policy)
     return decode(result)
 
 def rename_file_native(path: String, name: String, shown: String, stamp: String) -> IO(Result<&1, &1, U32 & String, String>):
