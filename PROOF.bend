@@ -7,6 +7,7 @@ import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
 import ./Template.bend as Template
 import ./Cost.bend as Cost
+import ./Plan.bend as Plan
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -262,3 +263,27 @@ def Laws.reservations_cover_the_typical_cost():
 def Laws.real_costs_come_from_reported_usage():
   ({==}, ({==}, ({==}, {==})))
 
+
+def Laws.apply_moves_an_unchanged_file_to_a_free_name():
+  {==}
+
+def Laws.apply_twice_leaves_renamed_files_alone():
+  {==}
+
+def Laws.apply_never_moves_a_changed_file(planned):
+  match planned:
+    case Rollback.Missing{}:
+      {==}
+    case Rollback.Matching{}:
+      {==}
+    case Rollback.Different{}:
+      {==}
+
+def Laws.apply_never_overwrites_a_taken_name():
+  ({==}, {==})
+
+def Laws.apply_policy_matches_host_order():
+  {==}
+
+def Laws.dry_run_reports_what_it_would_rename():
+  ({==}, ({==}, {==}))

@@ -8,6 +8,7 @@ import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
 import ./Template.bend as Template
 import ./Cost.bend as Cost
+import ./Plan.bend as Plan
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -370,3 +371,31 @@ law real_costs_come_from_reported_usage:
   {Cost.actual("?", Cost.Price{75, 300}, 5000) == 5000 : U32} &
   {Cost.actual("", Cost.Price{75, 300}, 5000) == 0 : U32} &
   {Cost.actual("12x 3", Cost.Price{75, 300}, 5000) == 5000 : U32}
+
+# --apply moves a file only when it is unchanged since the dry run and its
+# planned name is free.
+law apply_moves_an_unchanged_file_to_a_free_name:
+  {Plan.decide(Rollback.Matching{}, Rollback.Missing{}) == Plan.ApplyMove{} : Plan.Step}
+
+# Applying a plan twice is harmless: a file that has its name is left alone.
+law apply_twice_leaves_renamed_files_alone:
+  {Plan.decide(Rollback.Missing{}, Rollback.Matching{}) == Plan.AlreadyDone{} : Plan.Step}
+
+# A file changed or replaced since the dry run is never moved.
+law apply_never_moves_a_changed_file:
+  for planned: Rollback.PathState
+  {Plan.decide(Rollback.Different{}, planned) == Plan.SourceChanged{} : Plan.Step}
+
+# A planned name that another file took since the dry run is never overwritten.
+law apply_never_overwrites_a_taken_name:
+  {Plan.decide(Rollback.Matching{}, Rollback.Different{}) == Plan.NameTaken{} : Plan.Step} &
+  {Plan.decide(Rollback.Matching{}, Rollback.Matching{}) == Plan.NameTaken{} : Plan.Step}
+
+law apply_policy_matches_host_order:
+  {Plan.policy() == "cacmttccc" : String}
+
+# A dry run reports what it would rename and leaves other reports alone.
+law dry_run_reports_what_it_would_rename:
+  {Plan.relabel(True{}, "🟢 Renamed: a.txt to b.txt") == "⚪ Would rename: a.txt to b.txt" : String} &
+  {Plan.relabel(False{}, "🟢 Renamed: a.txt to b.txt") == "🟢 Renamed: a.txt to b.txt" : String} &
+  {Plan.relabel(True{}, "🔴 Rename error: a.txt: x") == "🔴 Rename error: a.txt: x" : String}
