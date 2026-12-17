@@ -7,6 +7,7 @@ import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
 import ./Template.bend as Template
+import ./Cost.bend as Cost
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -295,3 +296,77 @@ law the_original_name_has_no_folder_or_extension:
   {Template.stem("photos/IMG_1.jpeg") == "IMG_1" : String} &
   {Template.stem(".bashrc") == ".bashrc" : String} &
   {Template.stem("a.tar.gz") == "a.tar" : String}
+
+# A price of zero costs nothing, whatever the token counts.
+law zero_price_costs_nothing:
+  {Cost.request_cost(Cost.Price{0, 0}, 123456, 4096) == 0 : U32}
+
+# Costs add up: two requests cost what their tokens cost together.
+law costs_add_up:
+  {U32.add(Cost.cost(2000, 75), Cost.cost(3000, 75)) == Cost.cost(5000, 75) : U32}
+
+# A cost rounds up to the next micro-dollar, so nothing is free by rounding.
+law costs_round_up:
+  {Cost.cost(1, 75) == 1 : U32} &
+  {Cost.cost(999, 1) == 1 : U32} &
+  {Cost.cost(1001, 75) == 76 : U32}
+
+# More tokens never cost less.
+law more_tokens_never_cost_less:
+  {U32.is_le(Cost.cost(1000, 75), Cost.cost(1001, 75)) == True{} : Bool}
+
+# A cost too large for the counter is held at the largest amount.
+law huge_costs_saturate:
+  {Cost.cost(4000000000, 1000000) == 4294967295 : U32}
+
+# Prices are US dollars per million tokens; extra decimals round up.
+law prices_are_read_as_dollars_per_million_tokens:
+  {Cost.price("0.075") == Some{75} : Maybe<&2, U32>} &
+  {Cost.price("0.0375") == Some{38} : Maybe<&2, U32>} &
+  {Cost.price(" 3 ") == Some{3000} : Maybe<&2, U32>} &
+  {Cost.price("1e-5") == None{} : Maybe<&2, U32>} &
+  {Cost.price("-1") == None{} : Maybe<&2, U32>} &
+  {Cost.price("") == None{} : Maybe<&2, U32>}
+
+# Budgets are US dollars up to $4,000; extra decimals are dropped.
+law budgets_are_read_as_dollars:
+  {Cost.budget("0.50") == Some{500000} : Maybe<&2, U32>} &
+  {Cost.budget("4001") == None{} : Maybe<&2, U32>} &
+  {Cost.budget("0.0000009") == Some{0} : Maybe<&2, U32>}
+
+# A file is sent only when its reservation fits next to what is spent and
+# held; otherwise it waits for running requests, and is skipped when none run.
+law a_file_is_sent_only_when_it_fits:
+  {Cost.admit(Cost.Ledger{100, 200}, 300, 600) == Cost.Go{Cost.Ledger{100, 500}} : Cost.Admit} &
+  {Cost.admit(Cost.Ledger{100, 200}, 301, 600) == Cost.Hold{} : Cost.Admit} &
+  {Cost.admit(Cost.Ledger{100, 0}, 501, 600) == Cost.Drop{} : Cost.Admit}
+
+# Settling a request releases its reservation and spends its real cost.
+law settling_releases_the_reservation:
+  {Cost.settle(Cost.Ledger{100, 500}, 300, 250) == Cost.Ledger{350, 200} : Cost.Ledger}
+
+# Without a budget (the largest amount) every file is sent, as before.
+law without_a_budget_every_file_goes:
+  {Cost.admit(Cost.Ledger{4000000000, 290000000}, 5000000, 4294967295) ==
+    Cost.Go{Cost.Ledger{4000000000, 295000000}} : Cost.Admit}
+
+# Amounts are shown rounded up to the next hundredth of a cent.
+law shown_amounts_round_up:
+  {Cost.show(183000) == "$0.1830" : String} &
+  {Cost.show(1) == "$0.0001" : String} &
+  {Cost.show(0) == "$0.0000" : String}
+
+# The reservation holds the worst case and the estimate a typical case.
+law reservations_cover_the_typical_cost:
+  {Cost.reservation(Cost.Price{75, 300}, Core.Image{}, 0, 0, 0, 2048) == 848 : U32} &
+  {Cost.typical(Cost.Price{75, 300}, Core.Image{}, 0, 0, 0) == 101 : U32} &
+  {Cost.reservation(Cost.Price{75, 300}, Core.TextFile{}, 10000, 0, 0, 2048) == 1478 : U32} &
+  {Cost.reservation(Cost.Price{75, 300}, Core.Video{}, 0, 3, 0, 2048) == 1088 : U32}
+
+# A request costs what its reported usage costs; without a report it costs
+# its whole reservation, and a file that made no request costs nothing.
+law real_costs_come_from_reported_usage:
+  {Cost.actual("3100 2048", Cost.Price{75, 300}, 5000) == 848 : U32} &
+  {Cost.actual("?", Cost.Price{75, 300}, 5000) == 5000 : U32} &
+  {Cost.actual("", Cost.Price{75, 300}, 5000) == 0 : U32} &
+  {Cost.actual("12x 3", Cost.Price{75, 300}, 5000) == 5000 : U32}

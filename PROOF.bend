@@ -6,6 +6,7 @@ import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
 import ./Template.bend as Template
+import ./Cost.bend as Cost
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -222,3 +223,42 @@ def Laws.the_json_object_is_found_after_thinking():
 
 def Laws.the_original_name_has_no_folder_or_extension():
   ({==}, ({==}, {==}))
+
+def Laws.zero_price_costs_nothing():
+  {==}
+
+def Laws.costs_add_up():
+  {==}
+
+def Laws.costs_round_up():
+  ({==}, ({==}, {==}))
+
+def Laws.more_tokens_never_cost_less():
+  {==}
+
+def Laws.huge_costs_saturate():
+  {==}
+
+def Laws.prices_are_read_as_dollars_per_million_tokens():
+  ({==}, ({==}, ({==}, ({==}, ({==}, {==})))))
+
+def Laws.budgets_are_read_as_dollars():
+  ({==}, ({==}, {==}))
+
+def Laws.a_file_is_sent_only_when_it_fits():
+  ({==}, ({==}, {==}))
+
+def Laws.settling_releases_the_reservation():
+  {==}
+
+def Laws.without_a_budget_every_file_goes():
+  {==}
+
+def Laws.shown_amounts_round_up():
+  ({==}, ({==}, {==}))
+
+def Laws.reservations_cover_the_typical_cost():
+  ({==}, ({==}, ({==}, {==})))
+def Laws.real_costs_come_from_reported_usage():
+  ({==}, ({==}, ({==}, {==})))
+
