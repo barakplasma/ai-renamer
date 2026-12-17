@@ -5,6 +5,7 @@ import ./Core.bend as Core
 import ./Rollback.bend as Rollback
 import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
+import ./Pattern.bend as Pattern
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -139,3 +140,71 @@ law unsynced_journal_keeps_source:
   for source: RenameSafety.FileStamp
   {RenameSafety.decide(True{}, True{}, False{}, source) ==
     RenameSafety.KeepSource{source} : RenameSafety.Move}
+
+# --pattern picks files. With no pattern every file is picked.
+law no_pattern_picks_every_file:
+  for shown: String
+  {Pattern.matches([], shown) == True{} : Bool}
+
+# A file is picked when any one of the patterns picks it.
+law any_pattern_can_pick_a_file:
+  for pattern: String
+  for rest: List<&2, String>
+  for shown: String
+  {Pattern.any(pattern <> rest, shown) == (Pattern.one(pattern, shown) || Pattern.any(rest, shown)) : Bool}
+
+# ** picks every name, whatever its letters.
+law double_star_picks_every_name:
+  for text: String
+  {Pattern.glob("**", text) == True{} : Bool}
+
+law patterns_ignore_letter_case:
+  {Pattern.matches(["*.png"], "IMG_0001.PNG") == True{} : Bool} &
+  {Pattern.matches(["screenshot*"], "Screenshot 2026.png") == True{} : Bool}
+
+# A pattern without a slash is matched against the filename, in any folder.
+law name_pattern_matches_in_any_folder:
+  {Pattern.matches(["*.jpg"], "2026/trip/a.jpg") == True{} : Bool} &
+  {Pattern.matches(["*.jpg"], "2026/trip/a.png") == False{} : Bool}
+
+# * and ? never cross a folder boundary.
+law star_stays_in_one_folder:
+  {Pattern.matches(["photos/*.jpg"], "photos/a.jpg") == True{} : Bool} &
+  {Pattern.matches(["photos/*.jpg"], "photos/2026/a.jpg") == False{} : Bool} &
+  {Pattern.matches(["photos?a.jpg"], "photos/a.jpg") == False{} : Bool}
+
+# **/ matches zero or more whole folders.
+law double_star_slash_crosses_folders:
+  {Pattern.matches(["photos/**/*.jpg"], "photos/a.jpg") == True{} : Bool} &
+  {Pattern.matches(["photos/**/*.jpg"], "photos/2026/trip/a.jpg") == True{} : Bool} &
+  {Pattern.matches(["photos/**/*.jpg"], "photosx/a.jpg") == False{} : Bool}
+
+law question_mark_is_one_letter:
+  {Pattern.matches(["img?.png"], "img1.png") == True{} : Bool} &
+  {Pattern.matches(["img?.png"], "img.png") == False{} : Bool} &
+  {Pattern.matches(["img?.png"], "img12.png") == False{} : Bool}
+
+law brackets_pick_one_listed_letter:
+  {Pattern.matches(["[abc].txt"], "b.txt") == True{} : Bool} &
+  {Pattern.matches(["[abc].txt"], "d.txt") == False{} : Bool} &
+  {Pattern.matches(["[!abc].txt"], "d.txt") == True{} : Bool} &
+  {Pattern.matches(["img[0-9].png"], "img7.png") == True{} : Bool} &
+  {Pattern.matches(["img[0-9].png"], "imgx.png") == False{} : Bool}
+
+law braces_pick_either_word:
+  {Pattern.matches(["*.{png,jpg}"], "a.jpg") == True{} : Bool} &
+  {Pattern.matches(["*.{png,jpg}"], "a.png") == True{} : Bool} &
+  {Pattern.matches(["*.{png,jpg}"], "a.gif") == False{} : Bool}
+
+law leading_dot_slash_is_ignored:
+  {Pattern.matches(["./photos/*.jpg"], "photos/a.jpg") == True{} : Bool}
+
+law any_listed_pattern_picks_a_file:
+  {Pattern.matches(["*.pdf", "*.jpg"], "a.jpg") == True{} : Bool} &
+  {Pattern.matches(["*.pdf", "*.jpg"], "a.png") == False{} : Bool}
+
+# A pattern between slashes is a regular expression, matched by the host.
+law slashes_mark_a_regular_expression:
+  {Pattern.regex("/^img_[0-9]+/i") == Some{Pattern.Regex{"^img_[0-9]+", "i"}} : Maybe<&2, Pattern.Regex>} &
+  {Pattern.regex("photos/*.jpg") == None{} : Maybe<&2, Pattern.Regex>} &
+  {Pattern.regex("/a/B") == None{} : Maybe<&2, Pattern.Regex>}

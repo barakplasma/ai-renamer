@@ -173,6 +173,16 @@ The CLI prints a run ID before renaming. Before each move, it writes and syncs a
 
 The journals live at `$XDG_STATE_HOME/ai-renamer` or `~/.local/state/ai-renamer`. Keep them to undo a run, including one interrupted by a crash. Rollback processes the run in reverse order and skips moves it already reversed. It reports conflicts when an original name is occupied or when the renamed file was moved, replaced, or edited. Journals restore names for files that still exist at their recorded locations. They contain no file data.
 
+## Pick files with --pattern
+
+```sh
+ai-renamer ~/Downloads --pattern "Screenshot*"
+ai-renamer ~/Photos -s true -g "*.{jpg,png}" -g "scans/**/*.pdf"
+ai-renamer ~/Downloads -g "/^IMG_\d+/i"
+```
+
+A file is renamed when any pattern matches it. A glob with a slash is matched against the path inside the folder, and one without against the filename, so `*.pdf` finds PDFs in every folder the run reads. Letter case is ignored. `*` matches any text but a slash, `**` any text, `**/` zero or more whole folders, `?` one letter, `[abc]`, `[a-z]` and `[!abc]` one listed letter, and `{a,b}` either word. A pattern between slashes is a POSIX extended regular expression, matched against both the path and the filename; `i` after the last slash ignores case, and `\d`, `\w` and `\s` work as usual. An invalid regular expression stops the run before any file is read. Patterns are not saved to `~/ai-renamer.json`. The laws in `LAWS.bend` pin down the glob rules.
+
 ## Checks and releases
 
 ```sh

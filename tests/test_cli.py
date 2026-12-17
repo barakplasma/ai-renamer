@@ -468,6 +468,48 @@ class Renamer(unittest.TestCase):
         self.assertEqual(original.read_text(), "replacement")
         self.assertFalse((self.files / "new-name.txt").exists())
 
+    def test_pattern_picks_files_by_glob_and_is_not_saved(self):
+        photos = self.files / "photos" / "2026"
+        photos.mkdir(parents=True)
+        (photos / "trip.TXT").write_text("trip")
+        (self.files / "photos" / "top.txt").write_text("top")
+        (self.files / "notes.md").write_text("notes")
+        (self.files / "skip.txt").write_text("skip")
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-s", "true",
+                                  "--pattern", "photos/**/*.txt", "-g", "*.{md,markdown}")
+        self.assertIn("Pattern: photos/**/*.txt, *.{md,markdown}", output)
+        self.assertIn("100% || 3/3 Files", output)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue((self.files / "skip.txt").exists())
+        self.assertTrue((self.files / "quarterly-report.md").exists())
+        self.assertTrue((photos / "quarterly-report.txt").exists())
+        self.assertTrue((self.files / "photos" / "quarterly-report.txt").exists())
+        saved = json.loads((self.home / "ai-renamer.json").read_text())
+        self.assertNotIn("pattern", json.dumps(saved))
+
+    def test_pattern_regular_expression_and_invalid_one(self):
+        (self.files / "IMG_0001.txt").write_text("one")
+        (self.files / "img_x.txt").write_text("two")
+        (self.files / "other.txt").write_text("three")
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-g", r"/^img_\d+\./i")
+            self.assertIn("100% || 1/1 Files", output)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue((self.files / "img_x.txt").exists())
+            self.assertTrue((self.files / "other.txt").exists())
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-g", "/(unclosed/", ok=False)
+            self.assertIn("is not a valid regular expression", output)
+            self.assertEqual(len(calls), 1)
+
+    def test_pattern_that_matches_nothing_renames_nothing(self):
+        (self.files / "a.txt").write_text("a")
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-g", "*.pdf")
+        self.assertIn("100% || 0/0 Files", output)
+        self.assertEqual(calls, [])
+        self.assertTrue((self.files / "a.txt").exists())
+
     def test_without_recursion_only_root_files_are_counted(self):
         sub = self.files / "sub"
         sub.mkdir()

@@ -4,6 +4,7 @@ import ./Core.bend as Core
 import ./Rollback.bend as Rollback
 import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
+import ./Pattern.bend as Pattern
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -121,3 +122,51 @@ def Laws.occupied_destination_keeps_source(source):
 
 def Laws.unsynced_journal_keeps_source(source):
   {==}
+
+def Laws.no_pattern_picks_every_file(shown):
+  {==}
+
+def Laws.any_pattern_can_pick_a_file(pattern, rest, shown):
+  {==}
+
+def deep_runs(text: String) -> {Pattern.run(text, [[], [Pattern.Deep{}]]) == True{} : Bool}:
+  match text:
+    case SNil{}:
+      {==}
+    case SCon{_, rest}:
+      deep_runs(rest)
+
+def Laws.double_star_picks_every_name(text):
+  %Equal.sym(Bool, Pattern.run(String.to_lower(text), [[], [Pattern.Deep{}]]), True{}, deep_runs(String.to_lower(text))) :
+    {Bool.or(_, False{}) == True{} : Bool}
+  {==}
+
+def Laws.patterns_ignore_letter_case():
+  ({==}, {==})
+
+def Laws.name_pattern_matches_in_any_folder():
+  ({==}, {==})
+
+def Laws.star_stays_in_one_folder():
+  ({==}, ({==}, {==}))
+
+def Laws.double_star_slash_crosses_folders():
+  ({==}, ({==}, {==}))
+
+def Laws.question_mark_is_one_letter():
+  ({==}, ({==}, {==}))
+
+def Laws.brackets_pick_one_listed_letter():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.braces_pick_either_word():
+  ({==}, ({==}, {==}))
+
+def Laws.leading_dot_slash_is_ignored():
+  {==}
+
+def Laws.any_listed_pattern_picks_a_file():
+  ({==}, {==})
+
+def Laws.slashes_mark_a_regular_expression():
+  ({==}, ({==}, {==}))

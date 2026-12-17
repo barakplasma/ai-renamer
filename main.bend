@@ -7,10 +7,11 @@ import ./Model.bend as Model
 import ./Prefs.bend as Prefs
 import ./Options.bend as Options
 import ./Rollback.bend as Rollback
+import ./Pattern.bend as Pattern
 
 type Settings is Data:
   Config{provider: String, base: String, key: String, model: String, frames: Nat, style: String,
-    chars: Nat, language: String, recursive: String, custom: String, jobs: Nat}
+    chars: Nat, language: String, recursive: String, custom: String, jobs: Nat, patterns: List<&2, String>}
 
 type Target is Data:
   Target{path: String, shown: String, stamp: String}
@@ -44,7 +45,8 @@ def assemble(+fields: List<&2, String>, +provider: String, model: String) -> Set
     provider_setting(provider, fields, "defaultApiKey"), model, setting_number(Options.get(fields, "defaultFrames"), 3n, 64n),
     Core.or_default(Options.get(fields, "defaultCase"), "kebabCase"), setting_number(Options.get(fields, "defaultChars"), 20n, 255n),
     Core.or_default(Options.get(fields, "defaultLanguage"), "English"), Options.get(fields, "defaultIncludeSubdirectories"),
-    Options.get(fields, "defaultCustomPrompt"), setting_number(Options.get(fields, "defaultJobs"), 16n, 64n)}
+    Options.get(fields, "defaultCustomPrompt"), setting_number(Options.get(fields, "defaultJobs"), 16n, 64n),
+    Options.get_all(fields, "pattern")}
 
 def keep_file(is_file: Bool, path: String, shown: String, stamp: String, acc: List<&2, Target>) -> List<&2, Target>:
   match is_file:
@@ -119,7 +121,7 @@ def proposed(result: Host.Reply, path: String, shown: String, stamp: String, sty
 
 def suggest(settings: Settings, +path: String, shown: String, stamp: String, kind: String) -> IO(Report):
   match settings:
-    case Config{provider, base, key, model, frames, +style, +chars, language, _, custom, _}:
+    case Config{provider, base, key, model, frames, +style, +chars, language, _, custom, _, _}:
       do IO<Report>:
         result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
           Nat.show(frames), path, Core.prompt(style, chars, language), custom)
@@ -265,20 +267,72 @@ def start_scan(scan: Scan, +settings: Settings, jobs: Nat) -> IO(Unit):
         start_workers(workers, total, inbox, out, settings)
         report_loop(total, 0n, total, started, out, Bool.not(List.is_empty(&2, String, warnings)))
 
-def on_scan(result: Host.Reply, settings: Settings, jobs: Nat) -> IO(Unit):
+def reply_hit(reply: Host.Reply) -> Bool:
+  match reply:
+    case Host.Output{text}:
+      String.eq(text, "1")
+    case Host.Error{_}:
+      False{}
+
+def regex_any(regexes: List<&2, Pattern.Regex>, +shown: String) -> IO(Bool):
+  match regexes:
+    case Nil{}:
+      IO.pure(Bool, False{})
+    case Con{Pattern.Regex{body, flags}, rest}:
+      do IO<Bool>:
+        reply : Host.Reply <- Host.regex(body, flags, shown)
+        later : Bool <- regex_any(rest, shown)
+        return reply_hit(reply) || later
+
+def picked(glob: Bool, regexes: List<&2, Pattern.Regex>, shown: String) -> IO(Bool):
+  match glob:
+    case True{}:
+      IO.pure(Bool, True{})
+    case False{}:
+      regex_any(regexes, shown)
+
+def keep_target(keep: Bool, target: Target, acc: List<&2, Target>) -> List<&2, Target>:
+  match keep:
+    case True{}:
+      target <> acc
+    case False{}:
+      acc
+
+def pick_files(files: List<&2, Target>, +patterns: List<&2, String>, +regexes: List<&2, Pattern.Regex>,
+  acc: List<&2, Target>) -> IO(List<&2, Target>):
+  match files:
+    case Nil{}:
+      IO.pure(List<&2, Target>, List.reverse(&2, Target, acc))
+    case Con{Target{path, +shown, stamp}, rest}:
+      do IO<List<&2, Target>>:
+        keep : Bool <- picked(Pattern.matches(patterns, shown), regexes, shown)
+        kept : List<&2, Target> <- pick_files(rest, patterns, regexes, keep_target(keep, Target{path, shown, stamp}, acc))
+        return kept
+
+def pick_scan(scan: Scan, +patterns: List<&2, String>) -> IO(Scan):
+  match scan:
+    case Scan{files, dirs, warnings}:
+      do IO<Scan>:
+        kept : List<&2, Target> <- pick_files(files, patterns, Pattern.regexes(patterns), [])
+        return Scan{kept, dirs, warnings}
+
+def on_scan(result: Host.Reply, +settings: Settings, patterns: List<&2, String>, jobs: Nat) -> IO(Unit):
   match result:
     case Host.Error{message}:
       IO.die(Unit, 1, message)
     case Host.Output{content}:
-      start_scan(read_records(Host.unpack(content), [], [], []), settings, jobs)
+      do IO<Unit>:
+        scan : Scan <- pick_scan(read_records(Host.unpack(content), [], [], []), patterns)
+        start_scan(scan, settings, jobs)
 
 def run(path: String, +settings: Settings) -> IO(Unit):
   match settings:
-    case Config{+provider, +base, _, +model, _, _, _, _, +recursive, _, +jobs}:
+    case Config{+provider, +base, _, +model, _, _, _, _, +recursive, _, +jobs, +patterns}:
       do IO<Unit>:
         IO.print("Provider: " ++ provider ++ "  Model: " ++ model ++ "  Endpoint: " ++ base ++ "  Jobs: " ++ Nat.show(jobs))
+        log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))
         scanned : Host.Reply <- Host.scan(path, recursive)
-        on_scan(scanned, settings, jobs)
+        on_scan(scanned, settings, patterns, jobs)
 
 def on_model(model: String, path: String, fields: List<&2, String>, provider: String) -> IO(Unit):
   match model:
@@ -326,12 +380,19 @@ def select_provider(path: String, fields: List<&2, String>, +provider: String) -
 def with_fields(path: String, +fields: List<&2, String>) -> IO(Unit):
   select_provider(path, fields, Core.or_default(Options.get(fields, "defaultProvider"), "ollama"))
 
-def on_config(config: Host.Reply, path: String) -> IO(Unit):
+def pattern_fields(patterns: List<&2, String>) -> List<&2, String>:
+  match patterns:
+    case Nil{}:
+      []
+    case Con{pattern, rest}:
+      "pattern" <> pattern <> pattern_fields(rest)
+
+def on_config(config: Host.Reply, path: String, patterns: List<&2, String>) -> IO(Unit):
   match config:
     case Host.Error{message}:
       IO.die(Unit, 1, "Config: " ++ message)
     case Host.Output{raw}:
-      with_fields(path, Host.unpack(raw))
+      with_fields(path, List.append(&2, String, Host.unpack(raw), pattern_fields(patterns)))
 
 def print_host(result: Host.Reply) -> IO(Unit):
   match result:
@@ -350,6 +411,24 @@ def list_runs() -> IO(Unit):
     result : Host.Reply <- Host.runs()
     print_host(result)
 
+def die_on_error(reply: Host.Reply) -> IO(Unit):
+  match reply:
+    case Host.Error{message}:
+      IO.die(Unit, 1, message)
+    case Host.Output{_}:
+      IO.pure(Unit, Unit{})
+
+# A regular expression that does not compile stops the run before it starts.
+def check_regexes(regexes: List<&2, Pattern.Regex>) -> IO(Unit):
+  match regexes:
+    case Nil{}:
+      IO.pure(Unit, Unit{})
+    case Con{Pattern.Regex{body, flags}, rest}:
+      do IO<Unit>:
+        reply : Host.Reply <- Host.regex(body, flags, "")
+        die_on_error(reply)
+        check_regexes(rest)
+
 def start(args: Options.Parsed) -> IO(Unit):
   match args:
     case Options.Rollback{id}:
@@ -362,10 +441,11 @@ def start(args: Options.Parsed) -> IO(Unit):
       IO.print("ai-renamer 2.1.0")
     case Options.Invalid{message}:
       IO.die(Unit, 1, message)
-    case Options.Args{path, settings}:
+    case Options.Args{path, settings, +patterns}:
       do IO<Unit>:
+        check_regexes(Pattern.regexes(patterns))
         config : Host.Reply <- Prefs.load(settings)
-        on_config(config, path)
+        on_config(config, path, patterns)
 
 def main() -> IO(Unit):
   do IO<Unit>:
