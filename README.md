@@ -183,6 +183,18 @@ ai-renamer ~/Downloads -g "/^IMG_\d+/i"
 
 A file is renamed when any pattern matches it. A glob with a slash is matched against the path inside the folder, and one without against the filename, so `*.pdf` finds PDFs in every folder the run reads. Letter case is ignored. `*` matches any text but a slash, `**` any text, `**/` zero or more whole folders, `?` one letter, `[abc]`, `[a-z]` and `[!abc]` one listed letter, and `{a,b}` either word. A pattern between slashes is a POSIX extended regular expression, matched against both the path and the filename; `i` after the last slash ignores case, and `\d`, `\w` and `\s` work as usual. An invalid regular expression stops the run before any file is read. Patterns are not saved to `~/ai-renamer.json`. The laws in `LAWS.bend` pin down the glob rules.
 
+## Name files with --template
+
+```sh
+ai-renamer ~/Invoices --template "{date}_{company}_{amount}"
+ai-renamer ~/Scans -t "{title} ({original})" --date-format DD.MM.YYYY
+ai-renamer ~/Downloads -t "{modified}_{original}"
+```
+
+A template asks the model only for its fields and puts the name together itself. The model fills in `{title}`, `{date}`, `{company}`, `{person}`, `{amount}`, `{currency}`, `{number}` and `{type}`, and any field of your own such as `{author}` or `{invoice-total}`, which it looks for by its name. `{original}` is the old name, `{modified}` the day the file last changed and `{today}` today's date, so a template of only those needs no model at all. `{date}` falls back to `{modified}` when the model finds no date. Dates are written in `--date-format` (default `YYYY-MM-DD`), built from `YYYY`, `YY`, `MM` and `DD`.
+
+Text between two fields belongs to the field after it, so a field without a value takes it along: `{date}_{company}_{amount}` without a company gives `2024-03-09_12.50`. Brackets and signs right around a field go with it, so `{title} ({original})` without an original name gives just the title. Text fields follow `--case`, the title keeps the `--chars` limit, and values without letters such as `18.58` stay whole. Characters a filename cannot have are removed from every value. When no field has a value, the file is left alone. A template that cannot work, like `{YYMMDD}`, stops the run before any file is read. Templates are not saved to `~/ai-renamer.json`. The laws in `LAWS.bend` pin down these rules.
+
 ## Checks and releases
 
 ```sh

@@ -114,3 +114,13 @@ def regex(body: String, flags: String, shown: String) -> IO(Reply):
   do IO<Reply>:
     result : Result<&1, &1, U32 & String, String> <- regex_native(body, flags, shown)
     return decode(result)
+
+def date_native(seconds: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# A time in seconds since 1970, or "" for now, as YYYY-MM-DD in local time.
+def date(seconds: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- date_native(seconds)
+    return decode(result)

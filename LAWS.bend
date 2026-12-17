@@ -6,6 +6,7 @@ import ./Rollback.bend as Rollback
 import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
+import ./Template.bend as Template
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -208,3 +209,89 @@ law slashes_mark_a_regular_expression:
   {Pattern.regex("/^img_[0-9]+/i") == Some{Pattern.Regex{"^img_[0-9]+", "i"}} : Maybe<&2, Pattern.Regex>} &
   {Pattern.regex("photos/*.jpg") == None{} : Maybe<&2, Pattern.Regex>} &
   {Pattern.regex("/a/B") == None{} : Maybe<&2, Pattern.Regex>}
+
+# --template: fields come out in the order they are written, without letter case.
+law template_fields_keep_their_order:
+  {Template.keys("{date}_{Company}_{ title }") == ["date", "company", "title"] : List<&2, String>}
+
+# A field without a value takes the text in front of it along.
+law empty_field_takes_its_gap_along:
+  {Template.name("{date}_{company}_{amount}", [Template.Value{"date", "2024-03-09"}, Template.Value{"amount", "12.50"}],
+    "kebabCase", 20n, "YYYY-MM-DD") == "2024-03-09_12.50" : String}
+
+# When the first fields are empty, the text before the first value goes too.
+law leading_empty_fields_leave_no_gap:
+  {Template.name("{company}_{title}", [Template.Value{"title", "Blue bottle"}], "kebabCase", 20n, "YYYY-MM-DD") == "blue-bottle" : String}
+
+law text_around_fields_stays:
+  {Template.name("Scan {title} final", [Template.Value{"title", "receipt"}], "kebabCase", 20n, "YYYY-MM-DD") == "Scan receipt final" : String}
+
+# Brackets go with their field, and a sign the value already has is not doubled.
+law brackets_and_signs_go_with_their_field:
+  {Template.name("{title} ({original})", [Template.Value{"title", "Trip"}], "kebabCase", 20n, "YYYY-MM-DD") == "trip" : String} &
+  {Template.name("{title} ({original})", [Template.Value{"title", "Trip"}, Template.Value{"original", "IMG 1"}], "kebabCase", 20n, "YYYY-MM-DD") ==
+    "trip (IMG 1)" : String} &
+  {Template.name("${amount}", [Template.Value{"amount", "$18.58"}], "kebabCase", 20n, "YYYY-MM-DD") == "$18.58" : String}
+
+# Dates follow --date-format; text that is not a YYYY-MM-DD date is left out.
+law dates_follow_the_date_format:
+  {Template.format_date("2024-03-09", "DD.MM.YY") == "09.03.24" : String} &
+  {Template.format_date("2024-03-09", "yyyymmdd") == "20240309" : String} &
+  {Template.format_date("soon", "YYYY-MM-DD") == "" : String}
+
+law only_real_date_formats_are_accepted:
+  {Template.date_format_ok("DD.MM.YYYY") == True{} : Bool} &
+  {Template.date_format_ok("YYYY-QQ") == False{} : Bool} &
+  {Template.date_format_ok("-") == False{} : Bool} &
+  {Template.date_format_ok("YYYY/MM") == False{} : Bool}
+
+# {date} without a date from the model is the day the file last changed.
+law date_falls_back_to_the_modified_day:
+  {Template.name("{date}_{title}", [Template.Value{"title", "x"}, Template.Value{"modified", "2023-01-02"}], "kebabCase", 20n, "YYYY-MM-DD") ==
+    "2023-01-02_x" : String}
+
+# The title keeps the --chars limit; the case style shapes text fields.
+law title_keeps_the_length_limit:
+  {Template.name("{title}", [Template.Value{"title", "a very long title here"}], "kebabCase", 6n, "YYYY-MM-DD") == "a-very" : String} &
+  {Template.name("{company}", [Template.Value{"company", "Blue Bottle Coffee"}], "snakeCase", 6n, "YYYY-MM-DD") == "blue_bottle_coffee" : String}
+
+# A value without letters, like a total, stays whole in every case style.
+law numbers_stay_whole:
+  {Template.name("{total}", [Template.Value{"total", "1,250.00"}], "kebabCase", 20n, "YYYY-MM-DD") == "1,250.00" : String} &
+  {Template.name("{number}", [Template.Value{"number", "INV 0042"}], "snakeCase", 20n, "YYYY-MM-DD") == "INV_0042" : String}
+
+# Characters a filename cannot have never come from a value.
+law filename_characters_are_removed_from_values:
+  {Template.name("{original}", [Template.Value{"original", "a/b:c"}], "kebabCase", 20n, "YYYY-MM-DD") == "abc" : String}
+
+# No field with a value gives no name, so the file is left alone.
+law no_values_give_no_name:
+  {Template.name("{date}_{title}", [], "kebabCase", 20n, "YYYY-MM-DD") == "" : String}
+
+law templates_are_checked_before_a_run:
+  {Template.check("{date}_{title}") == None{} : Maybe<&2, String>} &
+  {Template.check("plain") == Some{"The template \"plain\" has no {fields}. Use a pattern like \"{date}_{title}\""} : Maybe<&2, String>} &
+  {Template.check("{YYMMDD}") == Some{"{YYMMDD} is a date format, not a field. Use {date} with --date-format YYMMDD"} : Maybe<&2, String>} &
+  {Template.check("{invoice total}") ==
+    Some{"{invoice total} is not a field name. Use lowercase letters, numbers and dashes, like {invoice-total}"} : Maybe<&2, String>} &
+  {Template.check("{title}/x") ==
+    Some{"The template \"{title}/x\" has a character a filename can't have: / \\ : * ? \" < > |"} : Maybe<&2, String>}
+
+# The model is asked only for the fields it fills in, each once.
+law model_fills_only_its_own_fields:
+  {Template.model_keys(Template.keys("{modified}_{title}_{original}_{title}"), []) == ["title"] : List<&2, String>}
+
+# Answers as "key: value" lines are read too, and a plain answer is the title.
+law answers_in_lines_are_read:
+  {Template.answer_values("**Title**: Blue Bottle\nInvoice_Total = \"12\"", ["title", "invoice-total"]) ==
+    [Template.Value{"title", "Blue Bottle"}, Template.Value{"invoice-total", "12"}] : List<&2, Template.Value>} &
+  {Template.answer_values("Coffee receipt\n", ["date"]) == [Template.Value{"title", "Coffee receipt"}] : List<&2, Template.Value>} &
+  {Template.answer_values("Date: null", ["date"]) == [Template.Value{"date", ""}] : List<&2, Template.Value>}
+
+law the_json_object_is_found_after_thinking:
+  {Template.json_slice("<think>{x}</think>Here: {\"title\": \"a\"} ok") == "{\"title\": \"a\"}" : String}
+
+law the_original_name_has_no_folder_or_extension:
+  {Template.stem("photos/IMG_1.jpeg") == "IMG_1" : String} &
+  {Template.stem(".bashrc") == ".bashrc" : String} &
+  {Template.stem("a.tar.gz") == "a.tar" : String}

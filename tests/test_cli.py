@@ -510,6 +510,46 @@ class Renamer(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertTrue((self.files / "a.txt").exists())
 
+    def test_template_fills_fields_from_the_answer_and_is_not_saved(self):
+        (self.files / "scan.txt").write_text("receipt")
+        answer = '<think>{"maybe"}</think>{"date": "2024-03-09", "company": "Blue Bottle", "amount": null}'
+        with model(answer) as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock",
+                                  "--template", "{date}_{Company}_{amount}", "--date-format", "DD.MM.YY")
+        self.assertIn("Template: {date}_{Company}_{amount}", output)
+        self.assertTrue((self.files / "09.03.24_blue-bottle.txt").exists(), output)
+        prompt = calls[0][2]["prompt"]
+        self.assertIn("- company: the company or organization", prompt)
+        self.assertIn("Respond with a JSON object only", prompt)
+        saved = json.loads((self.home / "ai-renamer.json").read_text())
+        self.assertNotIn("template", json.dumps(saved).lower())
+
+    def test_template_reads_an_answer_in_lines_and_own_fields(self):
+        (self.files / "a.txt").write_text("a")
+        with model("**Title**: Coffee receipt\nInvoice total: 18.58") as (url, calls, _, _):
+            self.run_cli(self.files, "-u", url, "-m", "mock", "-t", "{title} ({invoice-total})")
+        self.assertTrue((self.files / "coffee-receipt (18.58).txt").exists(), list(self.files.iterdir()))
+        self.assertIn("- invoice-total: the invoice total", calls[0][2]["prompt"])
+
+    def test_template_of_file_fields_needs_no_model(self):
+        note = self.files / "notes.txt"
+        note.write_text("n")
+        os.utime(note, (1709985600, 1709985600))
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-t", "{modified}_{original}")
+        self.assertEqual(calls, [])
+        self.assertTrue((self.files / "2024-03-09_notes.txt").exists(), output)
+
+    def test_bad_template_or_date_format_stops_the_run(self):
+        (self.files / "a.txt").write_text("a")
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-t", "{YYMMDD}", ok=False)
+            self.assertIn("{YYMMDD} is a date format, not a field", output)
+            output = self.run_cli(self.files, "-u", url, "-m", "mock", "-t", "{date}", "--date-format", "QQ", ok=False)
+            self.assertIn("--date-format QQ is not a date format", output)
+        self.assertEqual(calls, [])
+        self.assertTrue((self.files / "a.txt").exists())
+
     def test_without_recursion_only_root_files_are_counted(self):
         sub = self.files / "sub"
         sub.mkdir()

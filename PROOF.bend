@@ -5,6 +5,7 @@ import ./Rollback.bend as Rollback
 import ./RenameSafety.bend as RenameSafety
 import ./JsonData.bend as JsonData
 import ./Pattern.bend as Pattern
+import ./Template.bend as Template
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -169,4 +170,55 @@ def Laws.any_listed_pattern_picks_a_file():
   ({==}, {==})
 
 def Laws.slashes_mark_a_regular_expression():
+  ({==}, ({==}, {==}))
+
+def Laws.template_fields_keep_their_order():
+  {==}
+
+def Laws.empty_field_takes_its_gap_along():
+  {==}
+
+def Laws.leading_empty_fields_leave_no_gap():
+  {==}
+
+def Laws.text_around_fields_stays():
+  {==}
+
+def Laws.brackets_and_signs_go_with_their_field():
+  ({==}, ({==}, {==}))
+
+def Laws.dates_follow_the_date_format():
+  ({==}, ({==}, {==}))
+
+def Laws.only_real_date_formats_are_accepted():
+  ({==}, ({==}, ({==}, {==})))
+
+def Laws.date_falls_back_to_the_modified_day():
+  {==}
+
+def Laws.title_keeps_the_length_limit():
+  ({==}, {==})
+
+def Laws.numbers_stay_whole():
+  ({==}, {==})
+
+def Laws.filename_characters_are_removed_from_values():
+  {==}
+
+def Laws.no_values_give_no_name():
+  {==}
+
+def Laws.templates_are_checked_before_a_run():
+  ({==}, ({==}, ({==}, ({==}, {==}))))
+
+def Laws.model_fills_only_its_own_fields():
+  {==}
+
+def Laws.answers_in_lines_are_read():
+  ({==}, ({==}, {==}))
+
+def Laws.the_json_object_is_found_after_thinking():
+  {==}
+
+def Laws.the_original_name_has_no_folder_or_extension():
   ({==}, ({==}, {==}))

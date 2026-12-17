@@ -180,6 +180,7 @@ static int ar_exclusive(int fd, const char *src, const char *dst) {
 #include "effects/journal.h"
 #include "effects/media.h"
 #include "effects/pattern.h"
+#include "effects/date.h"
 
 #ifdef CID(load_config_native)
 static Term ar_io_load_config(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_load); }
@@ -234,4 +235,9 @@ static void __attribute__((constructor)) ar_use_docling(void) { io_eff(CID(docli
 #ifdef CID(regex_native)
 static Term ar_io_regex(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 3, ar_regex); }
 static void __attribute__((constructor)) ar_use_regex(void) { io_eff(CID(regex_native), ar_io_regex); }
+#endif
+
+#ifdef CID(date_native)
+static Term ar_io_date(Env e, Term *f, IoWork *w) { return ar_start(e, f, w, 1, ar_date); }
+static void __attribute__((constructor)) ar_use_date(void) { io_eff(CID(date_native), ar_io_date); }
 #endif

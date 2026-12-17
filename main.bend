@@ -8,10 +8,15 @@ import ./Prefs.bend as Prefs
 import ./Options.bend as Options
 import ./Rollback.bend as Rollback
 import ./Pattern.bend as Pattern
+import ./Template.bend as Template
+import ./JsonData.bend as JsonData
+import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
+import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
 type Settings is Data:
   Config{provider: String, base: String, key: String, model: String, frames: Nat, style: String,
-    chars: Nat, language: String, recursive: String, custom: String, jobs: Nat, patterns: List<&2, String>}
+    chars: Nat, language: String, recursive: String, custom: String, jobs: Nat, patterns: List<&2, String>,
+    template: String, date_format: String}
 
 type Target is Data:
   Target{path: String, shown: String, stamp: String}
@@ -46,7 +51,8 @@ def assemble(+fields: List<&2, String>, +provider: String, model: String) -> Set
     Core.or_default(Options.get(fields, "defaultCase"), "kebabCase"), setting_number(Options.get(fields, "defaultChars"), 20n, 255n),
     Core.or_default(Options.get(fields, "defaultLanguage"), "English"), Options.get(fields, "defaultIncludeSubdirectories"),
     Options.get(fields, "defaultCustomPrompt"), setting_number(Options.get(fields, "defaultJobs"), 16n, 64n),
-    Options.get_all(fields, "pattern")}
+    Options.get_all(fields, "pattern"), Options.get(fields, "template"),
+    Core.or_default(Options.get(fields, "date-format"), "YYYY-MM-DD")}
 
 def keep_file(is_file: Bool, path: String, shown: String, stamp: String, acc: List<&2, Target>) -> List<&2, Target>:
   match is_file:
@@ -119,14 +125,103 @@ def proposed(result: Host.Reply, path: String, shown: String, stamp: String, sty
     case Host.Error{message}:
       IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}})
 
-def suggest(settings: Settings, +path: String, shown: String, stamp: String, kind: String) -> IO(Report):
-  match settings:
-    case Config{provider, base, key, model, frames, +style, +chars, language, _, custom, _, _}:
+def suggest_name(provider: String, base: String, key: String, model: String, frames: Nat, +style: String, +chars: Nat,
+  language: String, custom: String, +path: String, shown: String, stamp: String, kind: String) -> IO(Report):
+  do IO<Report>:
+    result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
+      Nat.show(frames), path, Core.prompt(style, chars, language), custom)
+    report : Report <- proposed(result, path, shown, stamp, style, chars)
+    return report
+
+# --template: the model fills in fields, the file and the clock the rest.
+def json_text(+value: Value.Json) -> String:
+  Core.or_default(JsonData.string(value), Json.print(value))
+
+def json_fields(+json: Value.Json, keys: List<&2, String>) -> List<&2, Template.Value>:
+  match keys:
+    case Nil{}:
+      []
+    case Con{+key, rest}:
+      Template.Value{key, Template.clean_value(json_text(Json.get(json, key)))} <> json_fields(json, rest)
+
+def model_values(parsed: Maybe<&2, Value.Json>, +keys: List<&2, String>, answer: String) -> List<&2, Template.Value>:
+  match parsed:
+    case Some{json}:
+      json_fields(json, keys)
+    case None{}:
+      Template.answer_values(answer, keys)
+
+def reply_text(reply: Host.Reply) -> String:
+  match reply:
+    case Host.Output{text}:
+      text
+    case Host.Error{_}:
+      ""
+
+def fourth(parts: List<&2, String>) -> String:
+  match parts:
+    case Con{_, Con{_, Con{_, Con{seconds, _}}}}:
+      seconds
+    case _:
+      "unknown"
+
+# The stamp is device:inode:size:seconds:nanoseconds of the last change.
+def stamp_seconds(stamp: String) -> String:
+  fourth(String.split(stamp, ':'))
+
+def ask_fields(skip: Bool, provider: String, base: String, key: String, model: String, kind: String, frames: Nat,
+  path: String, prompt: String, custom: String) -> IO(Host.Reply):
+  match skip:
+    case True{}:
+      IO.pure(Host.Reply, Host.Output{""})
+    case False{}:
+      Model.suggest(provider, base, key, model, kind, Nat.show(frames), path, prompt, custom)
+
+def apply_template(+name: String, path: String, +shown: String, stamp: String, empty: Bool) -> IO(Report):
+  match empty:
+    case True{}:
+      IO.pure(Report, Report{"🔴 No template field had a value: " ++ shown, True{}})
+    case False{}:
       do IO<Report>:
-        result : Host.Reply <- Model.suggest(provider, base, key, model, kind,
-          Nat.show(frames), path, Core.prompt(style, chars, language), custom)
-        report : Report <- proposed(result, path, shown, stamp, style, chars)
-        return report
+        result : Host.Reply <- Host.rename_file(path, name, shown, stamp)
+        return renamed(result, shown)
+
+def templated(answer: Host.Reply, +keys: List<&2, String>, files: List<&2, Template.Value>, template: String, style: String,
+  chars: Nat, format: String, path: String, +shown: String, stamp: String) -> IO(Report):
+  match answer:
+    case Host.Output{+text}:
+      +name = Template.name(template, List.append(&2, Template.Value, model_values(Json.parse(Template.json_slice(text)), keys, text), files),
+        style, chars, format)
+      apply_template(name, path, shown, stamp, String.is_empty(name))
+    case Host.Error{message}:
+      IO.pure(Report, Report{"🔴 Processing error: " ++ shown ++ ": " ++ message, True{}})
+
+def suggest_fields(provider: String, base: String, key: String, model: String, frames: Nat, style: String, +chars: Nat,
+  language: String, custom: String, +template: String, format: String, path: String, +shown: String, +stamp: String, kind: String) -> IO(Report):
+  +keys = Template.model_keys(Template.keys(template), [])
+  do IO<Report>:
+    answer : Host.Reply <- ask_fields(List.is_empty(&2, String, keys), provider, base, key, model, kind, frames, path,
+      Template.prompt(keys, language, chars), custom)
+    modified : Host.Reply <- Host.date(stamp_seconds(stamp))
+    today : Host.Reply <- Host.date("")
+    report : Report <- templated(answer, keys, [Template.Value{"original", Template.stem(shown)},
+      Template.Value{"modified", reply_text(modified)}, Template.Value{"today", reply_text(today)}],
+      template, style, chars, format, path, shown, stamp)
+    return report
+
+def suggest_by(plain: Bool, provider: String, base: String, key: String, model: String, frames: Nat, style: String, chars: Nat,
+  language: String, custom: String, template: String, format: String, path: String, shown: String, stamp: String, kind: String) -> IO(Report):
+  match plain:
+    case True{}:
+      suggest_name(provider, base, key, model, frames, style, chars, language, custom, path, shown, stamp, kind)
+    case False{}:
+      suggest_fields(provider, base, key, model, frames, style, chars, language, custom, template, format, path, shown, stamp, kind)
+
+def suggest(settings: Settings, path: String, shown: String, stamp: String, kind: String) -> IO(Report):
+  match settings:
+    case Config{provider, base, key, model, frames, style, chars, language, _, custom, _, _, +template, format}:
+      suggest_by(String.is_empty(template), provider, base, key, model, frames, style, chars, language, custom, template, format,
+        path, shown, stamp, kind)
 
 def process_kind(kind: Core.FileKind, settings: Settings, path: String, shown: String, stamp: String) -> IO(Report):
   match kind:
@@ -327,10 +422,11 @@ def on_scan(result: Host.Reply, +settings: Settings, patterns: List<&2, String>,
 
 def run(path: String, +settings: Settings) -> IO(Unit):
   match settings:
-    case Config{+provider, +base, _, +model, _, _, _, _, +recursive, _, +jobs, +patterns}:
+    case Config{+provider, +base, _, +model, _, _, _, _, +recursive, _, +jobs, +patterns, +template, _}:
       do IO<Unit>:
         IO.print("Provider: " ++ provider ++ "  Model: " ++ model ++ "  Endpoint: " ++ base ++ "  Jobs: " ++ Nat.show(jobs))
         log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))
+        log_nonempty("Template: " ++ template, String.is_empty(template))
         scanned : Host.Reply <- Host.scan(path, recursive)
         on_scan(scanned, settings, patterns, jobs)
 
@@ -380,19 +476,13 @@ def select_provider(path: String, fields: List<&2, String>, +provider: String) -
 def with_fields(path: String, +fields: List<&2, String>) -> IO(Unit):
   select_provider(path, fields, Core.or_default(Options.get(fields, "defaultProvider"), "ollama"))
 
-def pattern_fields(patterns: List<&2, String>) -> List<&2, String>:
-  match patterns:
-    case Nil{}:
-      []
-    case Con{pattern, rest}:
-      "pattern" <> pattern <> pattern_fields(rest)
-
-def on_config(config: Host.Reply, path: String, patterns: List<&2, String>) -> IO(Unit):
+# Settings for this run only are added after the saved ones.
+def on_config(config: Host.Reply, path: String, run: List<&2, String>) -> IO(Unit):
   match config:
     case Host.Error{message}:
       IO.die(Unit, 1, "Config: " ++ message)
     case Host.Output{raw}:
-      with_fields(path, List.append(&2, String, Host.unpack(raw), pattern_fields(patterns)))
+      with_fields(path, List.append(&2, String, Host.unpack(raw), run))
 
 def print_host(result: Host.Reply) -> IO(Unit):
   match result:
@@ -429,6 +519,32 @@ def check_regexes(regexes: List<&2, Pattern.Regex>) -> IO(Unit):
         die_on_error(reply)
         check_regexes(rest)
 
+def die_with(error: Maybe<&2, String>) -> IO(Unit):
+  match error:
+    case None{}:
+      IO.pure(Unit, Unit{})
+    case Some{message}:
+      IO.die(Unit, 1, message)
+
+def template_error(none: Bool, error: Maybe<&2, String>) -> Maybe<&2, String>:
+  match none:
+    case True{}:
+      None{}
+    case False{}:
+      error
+
+def format_error(ok: Bool, +format: String, later: Maybe<&2, String>) -> Maybe<&2, String>:
+  match ok:
+    case True{}:
+      later
+    case False{}:
+      Some{"--date-format " ++ format ++ " is not a date format. Use YYYY, YY, MM and DD, like DD.MM.YYYY"}
+
+# A template or date format that cannot work stops the run before it starts.
+def check_template(+template: String, +format: String) -> IO(Unit):
+  +used = Core.or_default(format, "YYYY-MM-DD")
+  die_with(format_error(Template.date_format_ok(used), used, template_error(String.is_empty(template), Template.check(template))))
+
 def start(args: Options.Parsed) -> IO(Unit):
   match args:
     case Options.Rollback{id}:
@@ -441,11 +557,12 @@ def start(args: Options.Parsed) -> IO(Unit):
       IO.print("ai-renamer 2.1.0")
     case Options.Invalid{message}:
       IO.die(Unit, 1, message)
-    case Options.Args{path, settings, +patterns}:
+    case Options.Args{path, settings, +run}:
       do IO<Unit>:
-        check_regexes(Pattern.regexes(patterns))
+        check_regexes(Pattern.regexes(Options.get_all(run, "pattern")))
+        check_template(Options.get(run, "template"), Options.get(run, "date-format"))
         config : Host.Reply <- Prefs.load(settings)
-        on_config(config, path, patterns)
+        on_config(config, path, run)
 
 def main() -> IO(Unit):
   do IO<Unit>:

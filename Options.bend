@@ -2,7 +2,7 @@ import Base
 import 0x64697f57fea19681b5fa4f87014ce63d/main.bend as Shake
 
 type Parsed is Data:
-  Args{path: String, settings: List<&2, String>, patterns: List<&2, String>}
+  Args{path: String, settings: List<&2, String>, run: List<&2, String>}
   Invalid{message: String}
   Help{}
   Version{}
@@ -38,9 +38,18 @@ def pattern_arg() -> Shake.Arg:
     "Only rename matching files: a glob like \"*.png\" or \"photos/**/*.jpg\", or a /regular expression/i. Repeat for more",
     False{}, None{}, [])
 
+# Not saved either: a template and its date format are for one run.
+def template_args() -> List<&2, Shake.Arg>:
+  [Shake.many("template", Some{"t"}, Some{"template"},
+    "Build names from fields, like \"{date}_{company}_{title}\". Fields: title, date, company, person, amount, currency, number, type, original, modified, today, or your own like {author}",
+    False{}, None{}, []),
+   Shake.many("date-format", None{}, Some{"date-format"}, "How --template writes dates: YYYY, YY, MM and DD, like DD.MM.YYYY (default: YYYY-MM-DD)",
+    False{}, None{}, [])]
+
 def spec() -> Shake.Cli:
   Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
-    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> option_args(options()), [])
+    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <>
+      List.append(&2, Shake.Arg, template_args(), option_args(options())), [])
 
 def prepend_value(found: List<&2, String>, key: String, rest: List<&2, String>) -> List<&2, String>:
   match found:
@@ -56,10 +65,22 @@ def read_settings(options: List<&2, Option>, +found: Shake.Matched) -> List<&2, 
     case Con{Option{+key, _, _, _}, rest}:
       prepend_value(Shake.get_all(found, key), key, read_settings(rest, found))
 
+# Every value as key, value pairs.
+def pairs(+key: String, values: List<&2, String>, rest: List<&2, String>) -> List<&2, String>:
+  match values:
+    case Nil{}:
+      rest
+    case Con{value, more}:
+      key <> value <> pairs(key, more, rest)
+
+def run_settings(+found: Shake.Matched) -> List<&2, String>:
+  pairs("pattern", Shake.get_all(found, "pattern"),
+    prepend_value(Shake.get_all(found, "template"), "template", prepend_value(Shake.get_all(found, "date-format"), "date-format", [])))
+
 def read_match(path: Maybe<&2, String>, +found: Shake.Matched) -> Parsed:
   match path:
     case Some{value}:
-      Args{value, read_settings(options(), found), Shake.get_all(found, "pattern")}
+      Args{value, read_settings(options(), found), run_settings(found)}
     case None{}:
       Invalid{"Please provide a file or folder path."}
 
