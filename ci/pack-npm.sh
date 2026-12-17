@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+bash ci/test-npm-signals.sh
+
 package_dir=$(mktemp -d)
 trap 'rm -rf "$package_dir"' EXIT
 cp npm/package.json npm/cli.cjs README.md LICENSE "$package_dir/"
