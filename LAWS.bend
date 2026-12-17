@@ -9,6 +9,7 @@ import ./Pattern.bend as Pattern
 import ./Template.bend as Template
 import ./Cost.bend as Cost
 import ./Plan.bend as Plan
+import ./Watch.bend as Watch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -401,3 +402,51 @@ law dry_run_reports_what_it_would_rename:
   {Plan.relabel(True{}, "🟢 Renamed: a.txt to b.txt") == "⚪ Would rename: a.txt to b.txt" : String} &
   {Plan.relabel(False{}, "🟢 Renamed: a.txt to b.txt") == "🟢 Renamed: a.txt to b.txt" : String} &
   {Plan.relabel(True{}, "🔴 Rename error: a.txt: x") == "🔴 Rename error: a.txt: x" : String}
+
+# --watch never renames a file it already knows: one that was there when the
+# watch started, or one it renamed itself.
+law watch_leaves_known_files_alone:
+  for previous: String
+  for stamp: String
+  {Watch.judge(True{}, previous, stamp) == Watch.Unwatched{} : Watch.Action}
+
+# An empty file is a download that has only started.
+law watch_waits_while_a_file_is_empty:
+  for previous: String
+  {Watch.judge(False{}, previous, "1:2:0:3:4") == Watch.Settling{} : Watch.Action}
+
+# A new file is renamed only once two looks in a row see the same size and time.
+law watch_waits_until_a_file_stops_changing:
+  {Watch.judge(False{}, "", "1:2:5:3:4") == Watch.Settling{} : Watch.Action} &
+  {Watch.judge(False{}, "1:2:5:3:4", "1:2:9:3:5") == Watch.Settling{} : Watch.Action}
+
+law watch_renames_a_file_that_stopped_changing:
+  {Watch.judge(False{}, "1:2:5:3:4", "1:2:5:3:4") == Watch.Settled{} : Watch.Action}
+
+law watch_leaves_files_there_at_start_alone:
+  {Watch.ready_paths(Watch.step(Watch.next(Watch.step(Watch.start([Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}]),
+      [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}])), [Watch.Found{"/d/b.jpg", "b.jpg", "1:2:5:3:4"}]))
+    == [] : List<&2, String>}
+
+# A new file is renamed once, and its new name is not renamed again.
+law watch_renames_a_new_file_once:
+  {Watch.ready_paths(Watch.step(Watch.start([]), [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}])) == [] : List<&2, String>} &
+  {Watch.ready_paths(Watch.step(Watch.next(Watch.step(Watch.start([]), [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}])),
+      [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}])) == ["/d/a.jpg"] : List<&2, String>} &
+  {Watch.ready_paths(Watch.step(Watch.next(Watch.step(Watch.next(Watch.step(Watch.start([]), [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}])),
+      [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:4"}])), [Watch.Found{"/d/sunset.jpg", "sunset.jpg", "1:2:5:3:6"}]))
+    == [] : List<&2, String>}
+
+# An empty file there at the start is renamed once its content has come.
+law watch_renames_a_download_once_its_content_comes:
+  {Watch.ready_paths(Watch.step(Watch.next(Watch.step(Watch.start([Watch.Found{"/d/a.jpg", "a.jpg", "1:2:0:3:4"}]),
+      [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:5"}])), [Watch.Found{"/d/a.jpg", "a.jpg", "1:2:5:3:5"}]))
+    == ["/d/a.jpg"] : List<&2, String>}
+
+# Hidden files and files a run would not rename are not watched, so a
+# download is new once it gets its real name.
+law watch_skips_hidden_and_unsupported_files:
+  {Watch.eligible("a.JPG") == True{} : Bool} &
+  {Watch.eligible("photos/.a.jpg") == False{} : Bool} &
+  {Watch.eligible("a.jpg.crdownload") == False{} : Bool} &
+  {Watch.eligible("README") == False{} : Bool}

@@ -8,6 +8,7 @@ import ./Pattern.bend as Pattern
 import ./Template.bend as Template
 import ./Cost.bend as Cost
 import ./Plan.bend as Plan
+import ./Watch.bend as Watch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -287,3 +288,27 @@ def Laws.apply_policy_matches_host_order():
 
 def Laws.dry_run_reports_what_it_would_rename():
   ({==}, ({==}, {==}))
+
+def Laws.watch_leaves_known_files_alone(previous, stamp):
+  {==}
+
+def Laws.watch_waits_while_a_file_is_empty(previous):
+  {==}
+
+def Laws.watch_waits_until_a_file_stops_changing():
+  ({==}, {==})
+
+def Laws.watch_renames_a_file_that_stopped_changing():
+  {==}
+
+def Laws.watch_leaves_files_there_at_start_alone():
+  {==}
+
+def Laws.watch_renames_a_new_file_once():
+  ({==}, ({==}, {==}))
+
+def Laws.watch_renames_a_download_once_its_content_comes():
+  {==}
+
+def Laws.watch_skips_hidden_and_unsupported_files():
+  ({==}, ({==}, ({==}, {==})))
