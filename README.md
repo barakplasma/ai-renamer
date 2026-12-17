@@ -48,6 +48,17 @@ ai-renamer --version
 
 The binary needs no Bend compiler. Linux builds target Ubuntu 24.04 and use the system libcurl and OpenSSL libraries. If those are missing on Ubuntu 24.04, install them with `sudo apt install libcurl4t64 libssl3t64`. Video requires FFmpeg and FFprobe. Local PDF extraction requires Poppler's `pdftotext`.
 
+#### Or install it with pip or pipx
+
+Releases also go to PyPI as one wheel per platform with the same binary inside, so no Python code runs when you use it:
+
+```sh
+pipx install ai-renamer   # or: pip install ai-renamer
+ai-renamer --version
+```
+
+The Linux wheels still use the system libcurl and OpenSSL, as above.
+
 #### Or run it in Docker
 
 Each release also publishes an image for amd64 and arm64 at `ghcr.io/barakplasma/ai-renamer`, with ImageMagick (HEIC, AVIF and WebP), FFmpeg and Poppler inside. Mount the folder at `/files`, run as yourself so renamed files keep their owner, and keep `/home/ai-renamer` in a volume so settings and undo journals outlive the container:
@@ -330,6 +341,6 @@ make test
 make verdict  # Optional. Requires Lean v4.34.0 or BENDTT.
 ```
 
-GitHub Actions checks the Bend laws and runs CLI tests on Linux and macOS, for both amd64 and arm64. Pushing a `v*` tag publishes one executable per platform in its own archive, plus checksums, after those checks pass. The integration suite uses local mock model and Docling endpoints and tests parallel requests, conversion failures, collisions, interrupted runs, and rollback conflicts.
+GitHub Actions checks the Bend laws and runs CLI tests on Linux and macOS, for both amd64 and arm64. Pushing a `v*` tag publishes one executable per platform in its own archive, plus checksums, after those checks pass, and the Docker image to GitHub Container Registry. Running the workflow by hand on a `v*` tag can also stage the npm package and publish the PyPI wheels. Both use trusted publishing (OIDC) from the `npm` and `pypi` environments, so the repository holds no registry tokens. The integration suite uses local mock model and Docling endpoints and tests parallel requests, conversion failures, collisions, interrupted runs, and rollback conflicts.
 
 Based on the GPL-3.0 project [ozgrozer/ai-renamer](https://github.com/ozgrozer/ai-renamer) by Ozgur Ozer.

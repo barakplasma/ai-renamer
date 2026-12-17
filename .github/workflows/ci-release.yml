@@ -13,6 +13,10 @@ on:
         description: 'Stage this release tag on npm using Trusted Publishing'
         type: boolean
         default: false
+      publish_pypi:
+        description: 'Publish this release tag on PyPI using Trusted Publishing'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -91,6 +95,30 @@ jobs:
         with:
           name: npm-package
           path: dist/npm/*.tgz
+          if-no-files-found: error
+
+  pypi-package:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: ai-renamer-*
+          path: dist
+          merge-multiple: true
+      - name: Build and smoke-test the PyPI wheels
+        run: bash ci/pack-pypi.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-package
+          path: dist/pypi/*.whl
           if-no-files-found: error
 
   docker:
@@ -213,3 +241,21 @@ jobs:
             tag=next
           fi
           npm stage publish dist/*.tgz --access public --tag "$tag"
+
+  publish-pypi:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.publish_pypi
+    needs: pypi-package
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: pypi-package
+          path: dist
+      - name: Publish on PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
