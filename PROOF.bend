@@ -53,7 +53,7 @@ def Laws.rollback_when_original_already_restored():
 def Laws.rollback_leaves_reused_destination_alone():
   {==}
 
-def Laws.rollback_detects_duplicate_identity():
+def Laws.rollback_unlinks_new_name_of_interrupted_move():
   {==}
 
 def Laws.rollback_detects_two_missing_paths():
