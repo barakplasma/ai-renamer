@@ -148,6 +148,11 @@ def paths(files: List<&2, Found>) -> List<&2, String>:
     case Con{Found{path, _, _}, rest}:
       path <> paths(rest)
 
+def ready(round: Round) -> List<&2, Found>:
+  match round:
+    case Round{files, _}:
+      files
+
 def ready_paths(round: Round) -> List<&2, String>:
   match round:
     case Round{ready, _}:

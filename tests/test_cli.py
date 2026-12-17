@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -702,6 +703,77 @@ class Renamer(unittest.TestCase):
         run = re.search(r"Run ID: (\S+)", output).group(1)
         self.run_cli("--rollback", run)
         self.assertEqual((self.files / "c.txt").read_text(), "c")
+
+    def watch(self, url, *extra):
+        process = subprocess.Popen(
+            [BINARY, self.files, "-u", url, "-m", "mock", "--watch", "--watch-every", "1", *extra,
+             "+RTS", "--threads", "2", "-RTS"],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        state = Path(self.env["XDG_STATE_HOME"]) / "ai-renamer"
+        deadline = time.monotonic() + 10
+        while not list(state.glob("*.journal")) and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNone(process.poll(), process.communicate()[0] if process.poll() is not None else "")
+        return process
+
+    def wait_for(self, check, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not check() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return check()
+
+    def stop(self, process):
+        process.send_signal(signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=10)
+        return process.returncode, stdout + stderr
+
+    def test_watch_renames_new_files_and_leaves_old_ones(self):
+        (self.files / "old.txt").write_text("old")
+        with model() as (url, calls, _, _):
+            process = self.watch(url)
+            (self.files / ".hidden.txt").write_text("hidden")
+            (self.files / "new.txt").write_text("new")
+            renamed = self.files / "quarterly-report.txt"
+            self.assertTrue(self.wait_for(renamed.exists), sorted(p.name for p in self.files.iterdir()))
+            time.sleep(2.5)
+            code, output = self.stop(process)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(calls), 1, output)
+        self.assertEqual(renamed.read_text(), "new")
+        self.assertEqual((self.files / "old.txt").read_text(), "old")
+        self.assertTrue((self.files / ".hidden.txt").exists())
+        self.assertIn("Watching", output)
+        self.assertIn("Stopped watching.", output)
+        run = re.search(r"Run ID: (\S+)", output).group(1)
+        self.assertIn("restored 1 file(s)", self.run_cli("--rollback", run))
+        self.assertEqual((self.files / "new.txt").read_text(), "new")
+
+    def test_watch_waits_for_downloads_to_finish(self):
+        (self.files / "early.txt").write_text("")
+        with model() as (url, calls, _, _):
+            process = self.watch(url, "--pattern", "*.txt")
+            (self.files / "photo.txt.crdownload").write_text("partial")
+            time.sleep(2.5)
+            self.assertEqual(calls, [])
+            (self.files / "photo.txt.crdownload").rename(self.files / "photo.txt")
+            (self.files / "early.txt").write_text("arrived")
+            self.assertTrue(self.wait_for(lambda: len(list(self.files.glob("quarterly-report*.txt"))) == 2))
+            code, output = self.stop(process)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(calls), 2, output)
+        self.assertEqual(sorted(p.read_text() for p in self.files.glob("quarterly-report*.txt")), ["arrived", "partial"])
+
+    def test_watch_options_are_checked(self):
+        (self.files / "a.txt").write_text("a")
+        output = self.run_cli(self.files, "--watch", "--dry-run", ok=False)
+        self.assertIn("--watch and --dry-run cannot be used together.", output)
+        output = self.run_cli(self.files, "--watch", "--watch-every", "0", ok=False)
+        self.assertIn("--watch-every takes whole seconds", output)
+        with model() as (url, calls, _, _):
+            output = self.run_cli(self.files / "a.txt", "-u", url, "-m", "mock", "--watch", ok=False)
+        self.assertIn("--watch needs a folder", output)
+        self.assertEqual(calls, [])
 
     def test_apply_without_a_dry_run_says_so(self):
         output = self.run_cli("--apply", ok=False)

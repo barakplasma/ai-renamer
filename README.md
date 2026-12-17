@@ -206,6 +206,25 @@ With a price, the run prints an estimate before the first request and what it sp
 
 `--budget` is the most the run may spend. Each request sets aside its worst case before it is sent: one token per byte of text, 1,600 per image or video frame, the prompt, and `--max-output` tokens of answer (default 2048, sent to the model as its output limit). When a request comes back, the cost of the tokens the model reports replaces what it set aside. A file whose worst case no longer fits waits for running requests, and is skipped once none are left, keeping its name. A local model costs nothing, so `--budget` with a cloud provider needs a price. None of these options is saved to `~/ai-renamer.json`. The design and its laws are in [ADR 0001](docs/adr/0001-cost-estimates-and-budget.md).
 
+## Watch a folder
+
+`--watch` keeps running and renames files as they come into a folder, like a
+Downloads folder. Files already there when it starts are left alone, and so is
+any file it renamed itself or that you renamed by hand.
+
+```sh
+ai-renamer ~/Downloads --watch                    # Ctrl+C stops
+ai-renamer ~/Downloads --watch -g "*.pdf" --budget 1
+```
+
+It looks at the folder every 2 seconds (`--watch-every SECONDS` changes that)
+and renames a new file only once two looks in a row see the same size and time,
+so a download is not renamed halfway. Hidden files and partial downloads like
+`.crdownload` or `.part` wait until they get their real name. The whole watch is
+one run: one Run ID for `--rollback`, and one `--budget`. The first Ctrl+C
+finishes the file in work and stops; a second one stops at once.
+`--watch` can't be combined with `--dry-run`.
+
 ## Try a dry run first
 
 `--dry-run` asks the model for names and prints what would happen, but renames

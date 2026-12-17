@@ -61,13 +61,18 @@ def dry_arg() -> Shake.Arg:
   Shake.flag("dry-run", None{}, Some{"dry-run"},
     "Show the new names and save them without renaming; ai-renamer --apply renames the files to them later")
 
+def watch_args() -> List<&2, Shake.Arg>:
+  [Shake.flag("watch", Some{"w"}, Some{"watch"}, "Keep running and rename new files as they come into the folder; Ctrl+C stops"),
+   Shake.many("watch-every", None{}, Some{"watch-every"}, "Seconds between looks at the folder with --watch (default: 2)",
+    False{}, None{}, [])]
+
 def cost_keys() -> List<&2, String>:
   ["price", "price-in", "price-out", "budget", "max-output"]
 
 def spec() -> Shake.Cli:
   Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
     Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> dry_arg() <>
-      List.append(&2, Shake.Arg, template_args(), List.append(&2, Shake.Arg, cost_args(), option_args(options()))), [])
+      List.append(&2, Shake.Arg, watch_args(), List.append(&2, Shake.Arg, template_args(), List.append(&2, Shake.Arg, cost_args(), option_args(options())))), [])
 
 def prepend_value(found: List<&2, String>, key: String, rest: List<&2, String>) -> List<&2, String>:
   match found:
@@ -106,9 +111,10 @@ def flag_value(on: Bool, +key: String, rest: List<&2, String>) -> List<&2, Strin
       rest
 
 def run_settings(+found: Shake.Matched) -> List<&2, String>:
-  flag_value(Shake.on(found, "dry-run"), "dry-run", pairs("pattern", Shake.get_all(found, "pattern"),
+  flag_value(Shake.on(found, "dry-run"), "dry-run", flag_value(Shake.on(found, "watch"), "watch",
+    prepend_value(Shake.get_all(found, "watch-every"), "watch-every", pairs("pattern", Shake.get_all(found, "pattern"),
     prepend_value(Shake.get_all(found, "template"), "template", prepend_value(Shake.get_all(found, "date-format"), "date-format",
-      last_values(cost_keys(), found)))))
+      last_values(cost_keys(), found)))))))
 
 def read_match(path: Maybe<&2, String>, +found: Shake.Matched) -> Parsed:
   match path:
@@ -211,4 +217,4 @@ def argv() -> IO(List<&2, String>):
   Shake.argv()
 
 def help() -> String:
-  Shake.help(spec(), []) ++ "\nDocuments:\n  Set DOCLING_SERVE_URL and optionally DOCLING_SERVE_API_KEY.\n\nDry runs:\n  ai-renamer PATH --dry-run\n  ai-renamer --apply [PLAN_ID]\n\nRecovery:\n  ai-renamer --rollback RUN_ID\n  ai-renamer --list-runs"
+  Shake.help(spec(), []) ++ "\nDocuments:\n  Set DOCLING_SERVE_URL and optionally DOCLING_SERVE_API_KEY.\n\nWatching:\n  ai-renamer FOLDER --watch\n\nDry runs:\n  ai-renamer PATH --dry-run\n  ai-renamer --apply [PLAN_ID]\n\nRecovery:\n  ai-renamer --rollback RUN_ID\n  ai-renamer --list-runs"

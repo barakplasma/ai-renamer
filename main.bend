@@ -12,6 +12,7 @@ import ./Template.bend as Template
 import ./JsonData.bend as JsonData
 import ./Cost.bend as Cost
 import ./Plan.bend as Plan
+import ./Watch.bend as Watch
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import 0x597f8af3f77d8983aacfa076df42d235/src/value.bend as Value
 
@@ -553,14 +554,30 @@ def drive(fuel: Nat, state: Dispatch, +slots: Nat, +inbox: Chan(Ticket), +out: C
         next : Dispatch <- step(state, slots, inbox, out, meter, total, started)
         drive(left, next, slots, inbox, out, meter, total, started)
 
-def wrap_up(state: Dispatch, +inbox: Chan(Ticket), +out: Chan(Outcome), +meter: Meter) -> IO(Unit):
+def wrap_up(state: Dispatch, +meter: Meter) -> IO(Unit):
   match state:
     case Dispatch{_, _, ledger, _, failed, skipped, _}:
       do IO<Unit>:
-        Chan.close(Ticket, inbox)
-        Chan.close(Outcome, out)
         show_spent(meter_shown(meter), ledger, meter_budget(meter), skipped)
         finish(failed)
+
+# Sends files to a pool of workers and waits for all of them. What was spent,
+# skipped or failed before carries on, so a watch keeps one budget.
+def run_batch(+files: List<&2, Target>, ledger: Cost.Ledger, failed: Bool, skipped: Nat, over: Bool, +settings: Settings,
+  +meter: Meter, jobs: Nat) -> IO(Dispatch):
+  +total = List.length(&2, Target, files)
+  +workers = Nat.min(total, jobs)
+  do IO<Dispatch>:
+    +started : Nat <- Time.mono.ms()
+    render_progress(0n, total, started)
+    +inbox : Chan(Ticket) <- Chan.new(Ticket, U32.from_nat(workers))
+    +out : Chan(Outcome) <- Chan.new(Outcome, U32.from_nat(workers))
+    start_workers(workers, total, inbox, out, settings)
+    last : Dispatch <- drive(Nat.add(2n, Nat.mul(2n, total)), Dispatch{files, 0n, ledger, 0n, failed, skipped, over},
+      workers, inbox, out, meter, total, started)
+    Chan.close(Ticket, inbox)
+    Chan.close(Outcome, out)
+    return last
 
 def announce_id(dry: Bool, +id: String) -> IO(Unit):
   match dry:
@@ -583,23 +600,15 @@ def announce_journal(result: Host.Reply, dry: Bool) -> IO(Unit):
 def start_scan(scan: Scan, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Unit):
   match scan:
     case Scan{+files, dirs, +warnings}:
-      +total = List.length(&2, Target, files)
-      +workers = Nat.min(total, jobs)
       do IO<Unit>:
         journal : Host.Reply <- Host.begin_run(Core.choose_match(settings_dry(settings), "plan", ""))
         announce_journal(journal, settings_dry(settings))
         log_all(dirs, "Processing directory: ")
         log_all(warnings, "🟡 Directory error: ")
         show_estimate(meter_shown(meter), files, meter)
-        +started : Nat <- Time.mono.ms()
-        render_progress(0n, total, started)
-        +inbox : Chan(Ticket) <- Chan.new(Ticket, U32.from_nat(workers))
-        +out : Chan(Outcome) <- Chan.new(Outcome, U32.from_nat(workers))
-        start_workers(workers, total, inbox, out, settings)
-        last : Dispatch <- drive(Nat.add(2n, Nat.mul(2n, total)),
-          Dispatch{files, 0n, Cost.Ledger{0, 0}, 0n, Bool.not(List.is_empty(&2, String, warnings)), 0n, False{}},
-          workers, inbox, out, meter, total, started)
-        wrap_up(last, inbox, out, meter)
+        last : Dispatch <- run_batch(files, Cost.Ledger{0, 0}, Bool.not(List.is_empty(&2, String, warnings)), 0n, False{},
+          settings, meter, jobs)
+        wrap_up(last, meter)
 
 def reply_hit(reply: Host.Reply) -> Bool:
   match reply:
@@ -658,6 +667,139 @@ def on_scan(result: Host.Reply, +settings: Settings, +meter: Meter, patterns: Li
       do IO<Unit>:
         scan : Scan <- pick_scan(read_records(Host.unpack(content), [], [], []), patterns)
         start_scan(scan, settings, meter, jobs)
+
+def found_of(files: List<&2, Target>) -> List<&2, Watch.Found>:
+  match files:
+    case Nil{}:
+      []
+    case Con{Target{path, shown, stamp}, rest}:
+      Watch.Found{path, shown, stamp} <> found_of(rest)
+
+def targets_of(found: List<&2, Watch.Found>) -> List<&2, Target>:
+  match found:
+    case Nil{}:
+      []
+    case Con{Watch.Found{path, shown, stamp}, rest}:
+      Target{path, shown, stamp} <> targets_of(rest)
+
+type Watcher is Data:
+  Watcher{state: Watch.Watching, run: Dispatch}
+
+def watch_batch(quiet: Bool, +ready: List<&2, Target>, run: Dispatch, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Dispatch):
+  match quiet run:
+    case True{} _:
+      IO.pure(Dispatch, run)
+    case False{} Dispatch{_, _, ledger, _, failed, skipped, over}:
+      run_batch(ready, ledger, failed, skipped, over, settings, meter, jobs)
+
+def watch_round(scan: Scan, state: Watch.Watching, run: Dispatch, +settings: Settings, +meter: Meter, jobs: Nat) -> IO(Watcher):
+  match scan:
+    case Scan{files, _, _}:
+      +round = Watch.step(state, found_of(files))
+      +ready = targets_of(Watch.ready(round))
+      do IO<Watcher>:
+        next : Dispatch <- watch_batch(List.is_empty(&2, Target, ready), ready, run, settings, meter, jobs)
+        return Watcher{Watch.next(round), next}
+
+# A folder that cannot be read for a moment is looked at again next time.
+def look_again(result: Host.Reply, watcher: Watcher, +patterns: List<&2, String>, +settings: Settings, +meter: Meter,
+  jobs: Nat) -> IO(Watcher):
+  match result watcher:
+    case Host.Error{message} _:
+      do IO<Watcher>:
+        IO.print("🟡 Cannot read the folder: " ++ message)
+        return watcher
+    case Host.Output{content} Watcher{state, run}:
+      do IO<Watcher>:
+        scan : Scan <- pick_scan(read_records(Host.unpack(content), [], [], []), patterns)
+        watch_round(scan, state, run, settings, meter, jobs)
+
+def maybe_look(stop: Bool, watcher: Watcher, +path: String, +recursive: String, +patterns: List<&2, String>, +settings: Settings,
+  +meter: Meter, jobs: Nat) -> IO(Watcher):
+  match stop:
+    case True{}:
+      IO.pure(Watcher, watcher)
+    case False{}:
+      do IO<Watcher>:
+        scanned : Host.Reply <- Host.scan(path, recursive)
+        look_again(scanned, watcher, patterns, settings, meter, jobs)
+
+def stop_asked(reply: Host.Reply) -> Bool:
+  match reply:
+    case Host.Output{text}:
+      String.eq(text, "stop")
+    case Host.Error{_}:
+      True{}
+
+# The fuel is about 250 years of looks two seconds apart.
+def watch_loop(fuel: Nat, over: Bool, watcher: Watcher, +every: String, +path: String, +recursive: String,
+  +patterns: List<&2, String>, +settings: Settings, +meter: Meter, +jobs: Nat) -> IO(Watcher):
+  match fuel over:
+    case _ True{}:
+      IO.pure(Watcher, watcher)
+    case 0n False{}:
+      IO.pure(Watcher, watcher)
+    case 1n+left False{}:
+      do IO<Watcher>:
+        reply : Host.Reply <- Host.watch_wait(every)
+        +stop : Bool = stop_asked(reply)
+        next : Watcher <- maybe_look(stop, watcher, path, recursive, patterns, settings, meter, jobs)
+        watch_loop(left, stop, next, every, path, recursive, patterns, settings, meter, jobs)
+
+def watch_end(watcher: Watcher, +meter: Meter) -> IO(Unit):
+  match watcher:
+    case Watcher{_, run}:
+      do IO<Unit>:
+        IO.print("Stopped watching.")
+        wrap_up(run, meter)
+
+def watch_folder(folder: Bool, +files: List<&2, Target>, +warnings: List<&2, String>, +every: String, +path: String,
+  +recursive: String, +patterns: List<&2, String>, +settings: Settings, +meter: Meter, +jobs: Nat) -> IO(Unit):
+  match folder:
+    case False{}:
+      IO.die(Unit, 1, "--watch needs a folder, and " ++ path ++ " is a file.")
+    case True{}:
+      do IO<Unit>:
+        journal : Host.Reply <- Host.begin_run("")
+        announce_journal(journal, False{})
+        log_all(warnings, "🟡 Directory error: ")
+        IO.print("⚪ Watching " ++ path ++ " for new files. Press Ctrl+C to stop.")
+        last : Watcher <- watch_loop(Nat.mul(1000000n, 4000n), False{}, Watcher{Watch.start(found_of(files)),
+            Dispatch{[], 0n, Cost.Ledger{0, 0}, 0n, Bool.not(List.is_empty(&2, String, warnings)), 0n, False{}}},
+          every, path, recursive, patterns, settings, meter, jobs)
+        watch_end(last, meter)
+
+def watch_scan(scan: Scan, +every: String, +path: String, +recursive: String, +patterns: List<&2, String>,
+  +settings: Settings, +meter: Meter, +jobs: Nat) -> IO(Unit):
+  match scan:
+    case Scan{files, dirs, warnings}:
+      watch_folder(Bool.not(List.is_empty(&2, String, dirs)), files, warnings, every, path, recursive, patterns, settings,
+        meter, jobs)
+
+def watch_start(result: Host.Reply, +every: String, +path: String, +recursive: String, +patterns: List<&2, String>,
+  +settings: Settings, +meter: Meter, +jobs: Nat) -> IO(Unit):
+  match result:
+    case Host.Error{message}:
+      IO.die(Unit, 1, message)
+    case Host.Output{content}:
+      do IO<Unit>:
+        scan : Scan <- pick_scan(read_records(Host.unpack(content), [], [], []), patterns)
+        watch_scan(scan, every, path, recursive, patterns, settings, meter, jobs)
+
+def watch_ms(+fields: List<&2, String>) -> String:
+  Nat.show(Nat.mul(1000n, setting_number(Options.get(fields, "watch-every"), 2n, 3600n)))
+
+def scan_or_watch(watch: Bool, +path: String, +fields: List<&2, String>, +settings: Settings, +meter: Meter, +recursive: String,
+  +patterns: List<&2, String>, +jobs: Nat) -> IO(Unit):
+  match watch:
+    case True{}:
+      do IO<Unit>:
+        scanned : Host.Reply <- Host.scan(path, recursive)
+        watch_start(scanned, watch_ms(fields), path, recursive, patterns, settings, meter, jobs)
+    case False{}:
+      do IO<Unit>:
+        scanned : Host.Reply <- Host.scan(path, recursive)
+        on_scan(scanned, settings, meter, patterns, jobs)
 
 # Prices are checked in check_cost before the run starts, so here a bad one cannot occur.
 def money(found: Maybe<&2, U32>, +fallback: U32) -> U32:
@@ -737,8 +879,7 @@ def run(path: String, +fields: List<&2, String>, +settings: Settings) -> IO(Unit
         log_nonempty("Pattern: " ++ String.join(patterns, ", "), List.is_empty(&2, String, patterns))
         log_nonempty("Template: " ++ template, String.is_empty(template))
         meter : Meter <- price_meter(Bool.not(String.is_empty(Options.get(fields, "price-in"))), provider, fields, frames, custom)
-        scanned : Host.Reply <- Host.scan(path, recursive)
-        on_scan(scanned, settings, meter, patterns, jobs)
+        scan_or_watch(String.eq(Options.get(fields, "watch"), "true"), path, fields, settings, meter, recursive, patterns, jobs)
 
 def on_model(model: String, path: String, +fields: List<&2, String>, provider: String) -> IO(Unit):
   match model:
@@ -899,6 +1040,12 @@ def check_cost(+run: List<&2, String>) -> IO(Unit):
         error_if(bad_money(budget, Cost.budget(budget)), "--budget takes US dollars, like 0.50, up to 4000",
           error_if(bad_count(Options.get(run, "max-output")), "--max-output takes a whole number of tokens, like 2048", None{}))))))
 
+# --watch runs until stopped, so it cannot make a plan to apply later.
+def check_watch(+run: List<&2, String>) -> IO(Unit):
+  +watch = String.eq(Options.get(run, "watch"), "true")
+  die_with(error_if(watch && String.eq(Options.get(run, "dry-run"), "true"), "--watch and --dry-run cannot be used together.",
+    error_if(bad_count(Options.get(run, "watch-every")), "--watch-every takes whole seconds, like 2", None{})))
+
 def start(args: Options.Parsed) -> IO(Unit):
   match args:
     case Options.Rollback{id}:
@@ -918,6 +1065,7 @@ def start(args: Options.Parsed) -> IO(Unit):
         check_regexes(Pattern.regexes(Options.get_all(run, "pattern")))
         check_template(Options.get(run, "template"), Options.get(run, "date-format"))
         check_cost(run)
+        check_watch(run)
         config : Host.Reply <- Prefs.load(settings)
         on_config(config, path, run)
 

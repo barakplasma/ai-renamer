@@ -125,6 +125,17 @@ def regex(body: String, flags: String, shown: String) -> IO(Reply):
     result : Result<&1, &1, U32 & String, String> <- regex_native(body, flags, shown)
     return decode(result)
 
+def watch_wait_native(ms: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# Waits up to ms milliseconds between looks at a watched folder. The answer is
+# "stop" once Ctrl+C or SIGTERM came, else "".
+def watch_wait(ms: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- watch_wait_native(ms)
+    return decode(result)
+
 def date_native(seconds: String) -> IO(Result<&1, &1, U32 & String, String>):
   import "./effects/native.c"
   import "./effects/unsupported.js"
