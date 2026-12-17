@@ -9,6 +9,7 @@ import ./Template.bend as Template
 import ./Cost.bend as Cost
 import ./Plan.bend as Plan
 import ./Watch.bend as Watch
+import ./Retry.bend as Retry
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 import ./LAWS.bend as Laws
 
@@ -312,3 +313,24 @@ def Laws.watch_renames_a_download_once_its_content_comes():
 
 def Laws.watch_skips_hidden_and_unsupported_files():
   ({==}, ({==}, ({==}, {==})))
+
+def Laws.a_free_or_own_name_is_used(asked, most):
+  ({==}, {==})
+
+def Laws.a_taken_name_is_asked_again():
+  ({==}, {==})
+
+def Laws.asking_stops_after_three_answers():
+  {==}
+
+def Laws.a_budget_allows_one_ask():
+  {==}
+
+def Laws.the_check_reads_the_host_answer():
+  ({==}, ({==}, {==}))
+
+def Laws.the_prompt_names_every_taken_name():
+  ({==}, {==})
+
+def Laws.usage_adds_up_over_asks(more):
+  ({==}, ({==}, {==}))

@@ -10,6 +10,7 @@ import ./Template.bend as Template
 import ./Cost.bend as Cost
 import ./Plan.bend as Plan
 import ./Watch.bend as Watch
+import ./Retry.bend as Retry
 import 0x597f8af3f77d8983aacfa076df42d235/main.bend as Json
 
 # The only text sent to a rename operation comes from a size-limited stem.
@@ -450,3 +451,39 @@ law watch_skips_hidden_and_unsupported_files:
   {Watch.eligible("photos/.a.jpg") == False{} : Bool} &
   {Watch.eligible("a.jpg.crdownload") == False{} : Bool} &
   {Watch.eligible("README") == False{} : Bool}
+
+# A name nobody has, or the file's own name, is used without asking again.
+law a_free_or_own_name_is_used:
+  for asked: Nat
+  for most: Nat
+  {Retry.next(Retry.Fresh{}, asked, most) == Retry.RenameNow{} : Retry.Next} &
+  {Retry.next(Retry.Kept{}, asked, most) == Retry.RenameNow{} : Retry.Next}
+
+# A name another file has is asked again, three asks in all, then numbered.
+law a_taken_name_is_asked_again:
+  {Retry.next(Retry.Clash{}, 1n, Retry.asks(False{})) == Retry.AskAgain{} : Retry.Next} &
+  {Retry.next(Retry.Clash{}, 2n, Retry.asks(False{})) == Retry.AskAgain{} : Retry.Next}
+
+law asking_stops_after_three_answers:
+  {Retry.next(Retry.Clash{}, 3n, Retry.asks(False{})) == Retry.RenameNow{} : Retry.Next}
+
+# With --budget a file is held to the cost of one request.
+law a_budget_allows_one_ask:
+  {Retry.next(Retry.Clash{}, 1n, Retry.asks(True{})) == Retry.RenameNow{} : Retry.Next}
+
+law the_check_reads_the_host_answer:
+  {Retry.read_check("taken") == Retry.Clash{} : Retry.Check} &
+  {Retry.read_check("same") == Retry.Kept{} : Retry.Check} &
+  {Retry.read_check("free") == Retry.Fresh{} : Retry.Check}
+
+# The next ask names every name that was taken.
+law the_prompt_names_every_taken_name:
+  {Retry.taken_line([]) == "" : String} &
+  {Retry.taken_line(["beach", "sunset"]) == "\n\nThese names are taken, I want a different name than: \"beach\", \"sunset\"" : String}
+
+# What every ask used is paid for.
+law usage_adds_up_over_asks:
+  for more: String
+  {Retry.add_usage("", more) == more : String} &
+  {Retry.add_usage("120 8", "130 6") == "250 14" : String} &
+  {Retry.add_usage("120 8", "?") == "?" : String}
