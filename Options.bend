@@ -2,7 +2,7 @@ import Base
 import 0x64697f57fea19681b5fa4f87014ce63d/main.bend as Shake
 
 type Parsed is Data:
-  Args{path: String, settings: List<&2, String>}
+  Args{path: String, settings: List<&2, String>, patterns: List<&2, String>}
   Invalid{message: String}
   Help{}
   Version{}
@@ -32,9 +32,15 @@ def option_args(options: List<&2, Option>) -> List<&2, Shake.Arg>:
     case Con{Option{key, short, long, description}, rest}:
       Shake.many(key, Some{short}, Some{long}, description, False{}, None{}, []) <> option_args(rest)
 
+# Not saved to the config file: a pattern is for one run.
+def pattern_arg() -> Shake.Arg:
+  Shake.many("pattern", Some{"g"}, Some{"pattern"},
+    "Only rename matching files: a glob like \"*.png\" or \"photos/**/*.jpg\", or a /regular expression/i. Repeat for more",
+    False{}, None{}, [])
+
 def spec() -> Shake.Cli:
   Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
-    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> option_args(options()), [])
+    Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> option_args(options()), [])
 
 def prepend_value(found: List<&2, String>, key: String, rest: List<&2, String>) -> List<&2, String>:
   match found:
@@ -50,10 +56,10 @@ def read_settings(options: List<&2, Option>, +found: Shake.Matched) -> List<&2, 
     case Con{Option{+key, _, _, _}, rest}:
       prepend_value(Shake.get_all(found, key), key, read_settings(rest, found))
 
-def read_match(path: Maybe<&2, String>, found: Shake.Matched) -> Parsed:
+def read_match(path: Maybe<&2, String>, +found: Shake.Matched) -> Parsed:
   match path:
     case Some{value}:
-      Args{value, read_settings(options(), found)}
+      Args{value, read_settings(options(), found), Shake.get_all(found, "pattern")}
     case None{}:
       Invalid{"Please provide a file or folder path."}
 
@@ -119,6 +125,21 @@ def get(options: List<&2, String>, +key: String) -> String:
       value_at(String.eq(name, key), value, get(tail, key))
     case _:
       ""
+
+def value_if(found: Bool, value: String, rest: List<&2, String>) -> List<&2, String>:
+  match found:
+    case True{}:
+      value <> rest
+    case False{}:
+      rest
+
+# Every value of a key that may repeat, in order.
+def get_all(options: List<&2, String>, +key: String) -> List<&2, String>:
+  match options:
+    case Con{name, Con{value, tail}}:
+      value_if(String.eq(name, key), value, get_all(tail, key))
+    case _:
+      []
 
 def argv() -> IO(List<&2, String>):
   Shake.argv()

@@ -104,3 +104,13 @@ def docling(url: String, key: String, path: String) -> IO(Reply):
   do IO<Reply>:
     result : Result<&1, &1, U32 & String, String> <- docling_native(url, key, path)
     return decode(result)
+
+def regex_native(body: String, flags: String, shown: String) -> IO(Result<&1, &1, U32 & String, String>):
+  import "./effects/native.c"
+  import "./effects/unsupported.js"
+
+# Whether a --pattern regular expression matches a path or its filename: "1" or "0".
+def regex(body: String, flags: String, shown: String) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&1, &1, U32 & String, String> <- regex_native(body, flags, shown)
+    return decode(result)
