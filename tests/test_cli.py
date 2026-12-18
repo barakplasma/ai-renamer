@@ -1029,7 +1029,10 @@ class Renamer(unittest.TestCase):
             self.assertTrue(self.wait_for(lambda: len(list(self.files.glob("quarterly-report*.txt"))) == 2))
             code, output = self.stop(process)
         self.assertEqual(code, 0, output)
-        self.assertEqual(len(calls), 2, output)
+        # Both files get the same name from the mock. If the first rename lands
+        # before the second answer is checked, the second file is asked twice
+        # more, as for any taken name; otherwise it just gets a number.
+        self.assertIn(len(calls), (2, 4), output)
         self.assertEqual(sorted(p.read_text() for p in self.files.glob("quarterly-report*.txt")), ["arrived", "partial"])
 
     def test_watch_options_are_checked(self):
