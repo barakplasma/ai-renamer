@@ -1457,7 +1457,7 @@ def start(args: Options.Parsed) -> IO(Unit):
     case Options.Help{}:
       IO.print(Options.help())
     case Options.Version{}:
-      IO.print("ai-renamer 2.1.0")
+      IO.print("ai-renamer 2.2.0")
     case Options.Invalid{message}:
       IO.die(Unit, 1, message)
     case Options.Args{path, settings, +run}:

@@ -85,7 +85,7 @@ def cost_keys() -> List<&2, String>:
   ["price", "price-in", "price-out", "budget", "max-output"]
 
 def spec() -> Shake.Cli:
-  Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.1.0"},
+  Shake.app("ai-renamer", "Rename files from their contents.", Some{"2.2.0"},
     Shake.pos("path", "File or folder to rename", True{}, None{}, []) <> pattern_arg() <> dry_arg() <> hide_location_arg() <> subfolders_arg() <>
       List.append(&2, Shake.Arg, watch_args(), List.append(&2, Shake.Arg, batch_args(), List.append(&2, Shake.Arg, template_args(),
         List.append(&2, Shake.Arg, cost_args(), option_args(options()))))), [])
