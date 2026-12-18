@@ -1098,7 +1098,7 @@ class Renamer(unittest.TestCase):
             self.assertEqual(base64.b64decode(calls[0][2]["images"][0]), b"\xff\xd8converted\xff\xd9")
         self.assertIn("Renamed: IMG_0004.HEIC to mountain-lake.heic", output)
         args = (bin_dir / "magick.args").read_text().split("\n")
-        self.assertEqual(args[0], f"heic:{heic}[0]")
+        self.assertEqual(args[0], f"heic:{heic.resolve()}[0]")
         self.assertIn("2048x2048>", args)
 
     def test_photos_without_a_converter(self):

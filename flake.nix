@@ -53,7 +53,7 @@
       packages = eachPlatform (pkgs: platform: {
         default = pkgs.llvmPackages.stdenv.mkDerivation {
           pname = "ai-renamer";
-          version = "2.1.0";
+          version = "2.2.0";
           src = pkgs.lib.cleanSourceWith {
             src = pkgs.lib.cleanSource ./.;
             filter = path: _: baseNameOf path != ".build" && baseNameOf path != "result";

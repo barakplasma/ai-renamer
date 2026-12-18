@@ -55,8 +55,13 @@ jobs:
               fi
             done
             sudo apt-get install -y clang libcurl4-openssl-dev libssl-dev ffmpeg poppler-utils
-          else
+          elif [[ "$RUNNER_ARCH" == ARM64 ]]; then
             brew install ffmpeg poppler
+          else
+            # Homebrew has no Intel bottles any more, so building these from
+            # source takes hours. The tests that need them skip without them;
+            # darwin-arm64 still runs them.
+            echo "Skipping FFmpeg and Poppler on Intel macOS"
           fi
       - name: Check laws, build, and test rollback
         run: make test
