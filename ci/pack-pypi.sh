@@ -17,7 +17,8 @@ fi
 rm -rf dist/pypi
 python3 ci/build-wheels.py "$version"
 if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
-  test "$(ls dist/pypi/*.whl | wc -l)" -eq 4
+  targets=(${RELEASE_TARGETS:-linux-amd64 linux-arm64 darwin-amd64 darwin-arm64})
+  test "$(ls dist/pypi/*.whl | wc -l)" -eq "${#targets[@]}"
 fi
 
 python3 -m venv "$work/venv"
