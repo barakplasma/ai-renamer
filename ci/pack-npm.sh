@@ -24,7 +24,7 @@ if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
     exit 1
   fi
   printf '\n## Corresponding source for this npm release\n\nhttps://github.com/barakplasma/ai-renamer/archive/refs/tags/v%s.tar.gz\n' "$version" >> "$package_dir/README.md"
-  for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+  for target in ${RELEASE_TARGETS:-linux-amd64 linux-arm64 darwin-amd64 darwin-arm64}; do
     test -x "$package_dir/bin/$target/ai-renamer"
   done
 fi
