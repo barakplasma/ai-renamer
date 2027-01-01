@@ -92,7 +92,13 @@ jobs:
                 exit 1
               fi
             done
-            sudo apt-get install -y clang libcurl4-openssl-dev libssl-dev ffmpeg poppler-utils
+            packages=(clang libcurl4-openssl-dev libssl-dev ffmpeg poppler-utils)
+            # The default mirror sometimes trickles at 100 kB/s for 20 minutes.
+            # That never trips apt's own timeouts, so cap the download and switch.
+            if ! sudo timeout 60 apt-get install -y --download-only "${packages[@]}"; then
+              echo "http://archive.ubuntu.com/ubuntu/" | sudo tee /etc/apt/apt-mirrors.txt
+            fi
+            sudo apt-get install -y "${packages[@]}"
           elif [[ "$RUNNER_ARCH" == ARM64 ]]; then
             brew install ffmpeg poppler
           else
